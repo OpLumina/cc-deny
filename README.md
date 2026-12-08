@@ -25,6 +25,18 @@ cd cc-deny
 Symlinks the script into `~/.local/bin` (pass another directory as an
 argument). Or just run `./cc-deny` in place.
 
+To uninstall:
+
+```bash
+./uninstall.sh
+```
+
+That removes the symlink only — **your deny rules stay in place**, since
+uninstalling the command should not silently unblock anything. Clear them
+first with `cc-deny --remove <path>` if that is what you want. It refuses to
+delete anything that is not a symlink pointing at this checkout, and tells you
+if another copy is still on your `PATH`.
+
 ## How it works
 
 Claude Code reads a `permissions.deny` array from its settings files. A rule
