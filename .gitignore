@@ -1,12 +1,11 @@
 # cc-deny's own backups / temp writes
 *.bak
 *.tmp
-.test-settings.json
-.t.json
 
-# venv created by install.sh / install.ps1
+# venv created by scripts/install.sh or scripts/install.ps1
 .venv/
 
+# build artefacts
 __pycache__/
 *.py[cod]
 *.egg-info/

@@ -2,14 +2,13 @@
 .SYNOPSIS
   Install cc-deny on Windows.
 .DESCRIPTION
-  Creates a virtualenv inside this checkout, installs the project into it,
+  Creates a virtualenv in the repository root, installs the project into it,
   and writes a cc-deny.cmd shim into a per-user directory. Nothing is
   installed machine-wide and no global site-packages directory is touched.
 
-  Run from this folder:
-    .\install.ps1
-    .\install.ps1 -NoVenv          # no pip; shim calls the script directly
-    .\install.ps1 -BinDir C:\bin   # where to put the shim
+    .\scripts\install.ps1
+    .\scripts\install.ps1 -NoVenv          # no pip; the shim runs the source tree
+    .\scripts\install.ps1 -BinDir C:\bin   # where to put the shim
 
   If PowerShell blocks the script, allow it for this user only:
     Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
@@ -22,6 +21,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$root = Split-Path -Parent $here
 
 function Find-Python {
   foreach ($c in @('py', 'python3', 'python')) {
@@ -39,17 +39,17 @@ $py = Find-Python
 $venvPython = $null
 
 if (-not $NoVenv) {
-  $venv = Join-Path $here '.venv'
+  $venv = Join-Path $root '.venv'
   & $py.Exe @($py.Args + @('-m', 'venv', $venv)) 2>$null
-  $venvPython = Join-Path $venv 'Scripts\python.exe'
-  if (Test-Path $venvPython) {
+  $candidate = Join-Path $venv 'Scripts\python.exe'
+  if (Test-Path $candidate) {
     # The venv's own pip, so this can never reach system packages.
-    & $venvPython -m pip install --quiet --disable-pip-version-check $here
+    & $candidate -m pip install --quiet --disable-pip-version-check $root
+    $venvPython = $candidate
     Write-Host "installed into $venv"
   }
   else {
-    Write-Warning 'Could not create a venv; falling back to a direct call -- cc-deny needs no packages.'
-    $venvPython = $null
+    Write-Warning 'Could not create a venv; falling back to the source tree -- cc-deny needs no packages.'
   }
 }
 
@@ -60,15 +60,19 @@ if ($venvPython) {
   $exe = Join-Path (Split-Path -Parent $venvPython) 'cc-deny.exe'
   Set-Content -Path $shim -Encoding ASCII -Value @(
     '@echo off',
+    ":: cc-deny-checkout: $root",
     "`"$exe`" %*"
   )
 }
 else {
-  $script = Join-Path $here 'cc_deny.py'
+  # A package cannot be shimmed as a single file, so put src/ on the path
+  # and run the module.
   $launcher = if ($py.Args.Count) { "`"$($py.Exe)`" $($py.Args -join ' ')" } else { "`"$($py.Exe)`"" }
   Set-Content -Path $shim -Encoding ASCII -Value @(
     '@echo off',
-    "$launcher `"$script`" %*"
+    ":: cc-deny-checkout: $root",
+    "set `"PYTHONPATH=$(Join-Path $root 'src')`"",
+    "$launcher -m cc_deny %*"
   )
 }
 

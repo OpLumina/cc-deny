@@ -4,7 +4,6 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cc-deny"
-version = "1.2.0"
 description = "Block Claude Code from reading or touching a path"
 readme = "README.md"
 requires-python = ">=3.8"
@@ -20,11 +19,20 @@ classifiers = [
 # Deliberately empty: cc-deny uses only the standard library.
 dependencies = []
 
+# Single source of truth: src/cc_deny/__init__.py
+dynamic = ["version"]
+
 [project.scripts]
-cc-deny = "cc_deny:main"
+cc-deny = "cc_deny.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/OpLumina/cc-deny"
 
-[tool.setuptools]
-py-modules = ["cc_deny"]
+[tool.setuptools.dynamic]
+version = { attr = "cc_deny.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

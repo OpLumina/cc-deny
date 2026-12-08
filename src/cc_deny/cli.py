@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Block Claude Code from reading or touching a path.
+"""Command-line interface for cc-deny.
 
 Appends Tool(path) rules to permissions.deny in a Claude Code settings file.
 A deny rule beats every allow rule and permission mode. Restart Claude Code
@@ -52,9 +52,20 @@ def rules_for(target, tools):
 
 
 def rule_target(rule):
-    """The path a rule refers to, or None if it isn't one of ours."""
+    """The path a rule refers to, or None if it isn't one of ours.
+
+    Claude Code settings hold rules for tools cc-deny does not manage, and
+    those arguments are not paths -- `Bash(rm:*)` is a command pattern. Only
+    an anchored path (`~/x`, `//x` or `/x`) is treated as ours, so a foreign
+    rule is never matched or removed.
+    """
     m = re.fullmatch(r"\w+\((.*?)(?:/\*\*)?\)", rule.strip())
-    return from_pattern(m.group(1)) if m else None
+    if not m:
+        return None
+    pattern = m.group(1)
+    if not (pattern.startswith("~/") or pattern.startswith("/")):
+        return None
+    return from_pattern(pattern)
 
 
 def load(settings):
@@ -77,7 +88,7 @@ def save(settings, data):
     settings.write_text(json.dumps(data, indent=2) + "\n")
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="cc-deny",
         description=__doc__,
@@ -100,7 +111,7 @@ def main():
         metavar="LIST",
         help="comma-separated tools to deny (default: all file tools)",
     )
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.settings:
         settings = Path(args.settings).expanduser()

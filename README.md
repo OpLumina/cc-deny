@@ -13,7 +13,7 @@ cc-deny --list               # show what is blocked
 cc-deny --remove ~/secrets   # lift it again
 ```
 
-Python 3.8+, no dependencies, ~150 lines. Linux, macOS and Windows.
+Python 3.8+, no dependencies. Linux, macOS and Windows.
 
 ## Install
 
@@ -24,7 +24,7 @@ Python 3.8 or newer is the only requirement.
 ```bash
 git clone https://github.com/OpLumina/cc-deny.git
 cd cc-deny
-./install.sh
+./scripts/install.sh
 ```
 
 **Windows (PowerShell)**
@@ -32,7 +32,7 @@ cd cc-deny
 ```powershell
 git clone https://github.com/OpLumina/cc-deny.git
 cd cc-deny
-.\install.ps1
+.\scripts\install.ps1
 ```
 
 If PowerShell blocks the script, allow it for your user only with
@@ -57,19 +57,20 @@ Options:
 
 | Flag | Effect |
 | --- | --- |
-| `--no-venv` / `-NoVenv` | skip pip entirely; the launcher calls the script directly |
+| `--no-venv` / `-NoVenv` | skip pip entirely; the launcher runs the source tree |
 | `--bin DIR` / `-BinDir DIR` | put the launcher somewhere else |
 
 `--no-venv` is a legitimate choice here, not a degraded one: the tool imports
 only the standard library, so there is nothing for a venv to isolate. The venv
 is the default because it produces a proper `cc-deny` console script and keeps
-the install self-contained. `install.sh` falls back to it automatically if
-`python3 -m venv` fails, and refuses to run as root.
+the install self-contained. `scripts/install.sh` falls back to it automatically
+if `python3 -m venv` fails, and refuses to run as root.
 
-You can also skip the installers and use the module directly:
+You can also skip the installers and run the module straight from the source
+tree:
 
 ```bash
-python3 cc_deny.py --list
+PYTHONPATH=src python3 -m cc_deny --list
 ```
 
 Or install it into a venv you already manage:
@@ -86,7 +87,7 @@ purpose — there are no third-party dependencies to install.
 ### Uninstall
 
 ```bash
-./uninstall.sh                 # Windows: .\uninstall.ps1
+./scripts/uninstall.sh         # Windows: .\scripts\uninstall.ps1
 ```
 
 Removes the launcher and deletes `./.venv` (pass `--keep-venv` / `-KeepVenv`
@@ -95,6 +96,41 @@ should not silently unblock anything. Clear them first with
 `cc-deny --remove <path>` if that is what you want. It refuses to delete a
 launcher that does not point back at this checkout, and tells you if another
 copy is still on your `PATH`.
+
+## Project layout
+
+```
+.
+|-- pyproject.toml          packaging; declares the cc-deny console script
+|-- requirements.txt        empty on purpose -- no third-party dependencies
+|-- src/
+|   `-- cc_deny/
+|       |-- __init__.py     exports main(), holds __version__
+|       |-- __main__.py     so `python -m cc_deny` works
+|       `-- cli.py          all of the logic
+|-- scripts/
+|   |-- install.sh          Linux / macOS
+|   |-- uninstall.sh
+|   |-- install.ps1         Windows
+|   `-- uninstall.ps1
+`-- tests/
+    `-- test_cli.py
+```
+
+A `src/` layout means the installed package is what gets imported during
+tests, not whatever happens to sit in the working directory. The version in
+`src/cc_deny/__init__.py` is the single source of truth -- `pyproject.toml`
+reads it via `dynamic = ["version"]`.
+
+### Tests
+
+No test dependencies; the suite is stdlib `unittest`.
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+`pytest` also works if you have it.
 
 ## How it works
 
