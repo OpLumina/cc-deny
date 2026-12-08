@@ -17,22 +17,38 @@ TOOLS = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"]
 HOME = Path.home()
 
 
+def to_pattern(target):
+    """Render a path the way Claude Code settings expect it.
+
+    `~/x` under the home directory, `//abs/x` elsewhere. Both are anchored;
+    a bare relative pattern would resolve against the settings file's own
+    directory. as_posix() keeps this correct on Windows, where the absolute
+    form carries a drive letter (`//C:/x`).
+    """
+    try:
+        return "~/" + target.relative_to(HOME).as_posix()
+    except ValueError:
+        return "//" + target.as_posix().lstrip("/")
+
+
+def from_pattern(pattern):
+    """Inverse of to_pattern."""
+    if pattern.startswith("~/"):
+        return HOME / pattern[2:]
+    body = pattern[2:] if pattern.startswith("//") else pattern.lstrip("/")
+    return Path(body if re.match(r"^[A-Za-z]:", body) else "/" + body)
+
+
 def rules_for(target, tools):
     """The deny rules covering `target` and everything under it."""
-    try:
-        pattern = "~/" + target.relative_to(HOME).as_posix()
-    except ValueError:
-        pattern = "//" + str(target).lstrip("/")
+    pattern = to_pattern(target)
     return [f"{tool}({p})" for tool in tools for p in (pattern, pattern + "/**")]
 
 
 def rule_target(rule):
     """The path a rule refers to, or None if it isn't one of ours."""
     m = re.fullmatch(r"\w+\((.*?)(?:/\*\*)?\)", rule.strip())
-    if not m:
-        return None
-    path = m.group(1)
-    return HOME / path[2:] if path.startswith("~/") else Path("/" + path.lstrip("/"))
+    return from_pattern(m.group(1)) if m else None
 
 
 def load(settings):
@@ -126,4 +142,5 @@ def main():
     print("Restart Claude Code for this to take effect.")
 
 
-main()
+if __name__ == "__main__":
+    main()

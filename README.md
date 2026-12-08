@@ -12,9 +12,13 @@ cc-deny --list               # show what is blocked
 cc-deny --remove ~/secrets   # lift it again
 ```
 
-Python 3.8+, no dependencies, ~130 lines.
+Python 3.8+, no dependencies, ~140 lines. Linux, macOS and Windows.
 
 ## Install
+
+Python 3.8 or newer is the only requirement.
+
+**Linux / macOS**
 
 ```bash
 git clone https://github.com/OpLumina/cc-deny.git
@@ -22,20 +26,74 @@ cd cc-deny
 ./install.sh
 ```
 
-Symlinks the script into `~/.local/bin` (pass another directory as an
-argument). Or just run `./cc-deny` in place.
+**Windows (PowerShell)**
 
-To uninstall:
-
-```bash
-./uninstall.sh
+```powershell
+git clone https://github.com/OpLumina/cc-deny.git
+cd cc-deny
+.\install.ps1
 ```
 
-That removes the symlink only — **your deny rules stay in place**, since
-uninstalling the command should not silently unblock anything. Clear them
-first with `cc-deny --remove <path>` if that is what you want. It refuses to
-delete anything that is not a symlink pointing at this checkout, and tells you
-if another copy is still on your `PATH`.
+If PowerShell blocks the script, allow it for your user only with
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+### What the installer does, and does not, touch
+
+It creates a virtualenv at `./.venv`, installs the project into **that venv**
+with the venv's own pip, and puts a small launcher on your `PATH`:
+
+| | Launcher | Default location |
+| --- | --- | --- |
+| Linux / macOS | symlink `cc-deny` | `~/.local/bin` |
+| Windows | shim `cc-deny.cmd` | `%LOCALAPPDATA%\Programs\cc-deny` |
+
+Nothing is installed machine-wide. No `sudo`, no `pip install --user`, no
+global or system `site-packages`, and system Python is never written to — which
+also means it works on distributions that set `EXTERNALLY-MANAGED` (PEP 668)
+and refuse global pip installs.
+
+Options:
+
+| Flag | Effect |
+| --- | --- |
+| `--no-venv` / `-NoVenv` | skip pip entirely; the launcher calls the script directly |
+| `--bin DIR` / `-BinDir DIR` | put the launcher somewhere else |
+
+`--no-venv` is a legitimate choice here, not a degraded one: the tool imports
+only the standard library, so there is nothing for a venv to isolate. The venv
+is the default because it produces a proper `cc-deny` console script and keeps
+the install self-contained. `install.sh` falls back to it automatically if
+`python3 -m venv` fails, and refuses to run as root.
+
+You can also skip the installers and use the module directly:
+
+```bash
+python3 cc_deny.py --list
+```
+
+Or install it into a venv you already manage:
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install .
+```
+
+`requirements.txt` exists for the conventional workflow, and is empty on
+purpose — there are no third-party dependencies to install.
+
+### Uninstall
+
+```bash
+./uninstall.sh                 # Windows: .\uninstall.ps1
+```
+
+Removes the launcher and deletes `./.venv` (pass `--keep-venv` / `-KeepVenv`
+to leave it). **Your deny rules stay in place** — uninstalling the command
+should not silently unblock anything. Clear them first with
+`cc-deny --remove <path>` if that is what you want. It refuses to delete a
+launcher that does not point back at this checkout, and tells you if another
+copy is still on your `PATH`.
 
 ## How it works
 
@@ -60,9 +118,17 @@ itself and for everything under it:
 }
 ```
 
-Paths under `$HOME` are written as `~/…`, anything else as `//absolute/path`.
-Both forms are anchored; a bare relative pattern would resolve against the
-settings file's own directory instead, which is rarely what you want.
+Paths under your home directory are written as `~/…`, anything else as
+`//absolute/path`. Both forms are anchored; a bare relative pattern would
+resolve against the settings file's own directory instead, which is rarely
+what you want.
+
+On Windows the home-relative form is identical, and the settings file is
+`%USERPROFILE%\.claude\settings.json`. A path outside your home directory
+carries its drive letter, as `//C:/path/to/thing` — I have verified that
+round-trips correctly through this tool, but **not** that Claude Code on
+Windows matches that exact spelling. If you block something off your home
+drive there, check it took effect with `/permissions` before relying on it.
 
 ## Usage
 

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cc-deny"
+version = "1.2.0"
+description = "Block Claude Code from reading or touching a path"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+keywords = ["claude-code", "permissions", "cli"]
+classifiers = [
+  "Environment :: Console",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+]
+
+# Deliberately empty: cc-deny uses only the standard library.
+dependencies = []
+
+[project.scripts]
+cc-deny = "cc_deny:main"
+
+[project.urls]
+Homepage = "https://github.com/OpLumina/cc-deny"
+
+[tool.setuptools]
+py-modules = ["cc_deny"]

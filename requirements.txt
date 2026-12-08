@@ -1,0 +1,14 @@
+# cc-deny has no third-party dependencies -- it uses only the Python
+# standard library (argparse, json, re, shutil, sys, pathlib).
+#
+# This file exists so the usual workflow works and finds nothing to do:
+#
+#   python3 -m venv .venv
+#   . .venv/bin/activate          # Windows: .venv\Scripts\activate
+#   pip install -r requirements.txt
+#
+# To get the `cc-deny` command itself inside the venv, install the project:
+#
+#   pip install .
+#
+# or let install.sh / install.ps1 do both for you.
