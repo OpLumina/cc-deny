@@ -40,31 +40,39 @@ If PowerShell blocks the script, allow it for your user only with
 
 ### What the installer does, and does not, touch
 
-It creates a virtualenv at `./.venv`, installs the project into **that venv**
-with the venv's own pip, and puts a small launcher on your `PATH`:
+It writes a small launcher onto your `PATH` that runs the source tree:
 
 | | Launcher | Default location |
 | --- | --- | --- |
-| Linux / macOS | symlink `cc-deny` | `~/.local/bin` |
+| Linux / macOS | shell script `cc-deny` | `~/.local/bin` |
 | Windows | shim `cc-deny.cmd` | `%LOCALAPPDATA%\Programs\cc-deny` |
 
-Nothing is installed machine-wide. No `sudo`, no `pip install --user`, no
-global or system `site-packages`, and system Python is never written to — which
-also means it works on distributions that set `EXTERNALLY-MANAGED` (PEP 668)
-and refuse global pip installs.
+**No virtualenv by default, and nothing is installed.** cc-deny imports only
+the standard library, so there are no packages to fetch and nothing for a
+virtualenv to isolate — the launcher just puts `src/` on `PYTHONPATH` and runs
+`python -m cc_deny`. No `pip`, no `sudo`, no global or user-level
+`site-packages`, and system Python is never written to, so it works on
+distributions that set `EXTERNALLY-MANAGED` (PEP 668).
+
+The launcher references this checkout, so keep the folder where it is. If you
+would rather the install not depend on the source tree at all, use `pipx`,
+which manages its own isolated venv:
+
+```bash
+pipx install .
+```
 
 Options:
 
 | Flag | Effect |
 | --- | --- |
-| `--no-venv` / `-NoVenv` | skip pip entirely; the launcher runs the source tree |
+| `--venv` / `-Venv` | build a virtualenv in the repo root and `pip install` into it |
 | `--bin DIR` / `-BinDir DIR` | put the launcher somewhere else |
 
-`--no-venv` is a legitimate choice here, not a degraded one: the tool imports
-only the standard library, so there is nothing for a venv to isolate. The venv
-is the default because it produces a proper `cc-deny` console script and keeps
-the install self-contained. `scripts/install.sh` falls back to it automatically
-if `python3 -m venv` fails, and refuses to run as root.
+`--venv` exists if you want pip metadata, a proper console script, or expect
+the project to take a dependency later; it is roughly 16 MB and buys nothing
+else today. `scripts/install.sh --venv` falls back to the plain launcher if
+`python3 -m venv` fails, and refuses to run as root either way.
 
 You can also skip the installers and run the module straight from the source
 tree:
@@ -90,8 +98,8 @@ purpose — there are no third-party dependencies to install.
 ./scripts/uninstall.sh         # Windows: .\scripts\uninstall.ps1
 ```
 
-Removes the launcher and deletes `./.venv` (pass `--keep-venv` / `-KeepVenv`
-to leave it). **Your deny rules stay in place** — uninstalling the command
+Removes the launcher, and the venv too if you built one with `--venv` (pass
+`--keep-venv` / `-KeepVenv` to leave it). **Your deny rules stay in place** — uninstalling the command
 should not silently unblock anything. Clear them first with
 `cc-deny --remove <path>` if that is what you want. It refuses to delete a
 launcher that does not point back at this checkout, and tells you if another

@@ -2,12 +2,16 @@
 .SYNOPSIS
   Install cc-deny on Windows.
 .DESCRIPTION
-  Creates a virtualenv in the repository root, installs the project into it,
-  and writes a cc-deny.cmd shim into a per-user directory. Nothing is
-  installed machine-wide and no global site-packages directory is touched.
+  Writes a cc-deny.cmd shim into a per-user directory. By default the shim
+  runs the source tree: cc-deny imports only the standard library, so there
+  are no packages to install and nothing for a virtualenv to isolate. Pass
+  -Venv if you want pip metadata or expect to add dependencies.
+
+  Either way the install is per-user, and no global site-packages directory
+  is touched.
 
     .\scripts\install.ps1
-    .\scripts\install.ps1 -NoVenv          # no pip; the shim runs the source tree
+    .\scripts\install.ps1 -Venv            # build a venv and install into it
     .\scripts\install.ps1 -BinDir C:\bin   # where to put the shim
 
   If PowerShell blocks the script, allow it for this user only:
@@ -15,7 +19,8 @@
 #>
 [CmdletBinding()]
 param(
-  [switch]$NoVenv,
+  [switch]$Venv,
+  [switch]$NoVenv,   # accepted; running the source tree is now the default
   [string]$BinDir = (Join-Path $env:LOCALAPPDATA 'Programs\cc-deny')
 )
 
@@ -38,7 +43,7 @@ function Find-Python {
 $py = Find-Python
 $venvPython = $null
 
-if (-not $NoVenv) {
+if ($Venv -and -not $NoVenv) {
   $venv = Join-Path $root '.venv'
   & $py.Exe @($py.Args + @('-m', 'venv', $venv)) 2>$null
   $candidate = Join-Path $venv 'Scripts\python.exe'
