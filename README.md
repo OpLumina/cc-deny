@@ -35,6 +35,15 @@ Or skip the installer entirely and run `./claude-deny` in place.
 ## Usage
 
 ```
+claude-deny [-h] [--version] [-l | -r | -c]
+            [--user | --project | --local | --settings FILE]
+            [-n] [-q] [--tools LIST] [--no-recursive] [--absolute]
+            [PATH ...]
+```
+
+Run `claude-deny --help` for the full listing. The four things it does:
+
+```
 claude-deny <path> [<path> ...]      deny one or more paths
 claude-deny --list                   show current deny rules
 claude-deny --remove <path> ...      lift the deny rules for a path
@@ -150,8 +159,11 @@ mistaken for a project.
 | `-l`, `--list` | list current rules, grouped by path |
 | `-c`, `--check` | exit 0 if every path given is denied, 1 if any is not |
 | `-r`, `--remove` | lift the rules for a path (aliases: `--allow`, `--undo`) |
-| `-h`, `--help` | usage |
+| `-h`, `--help` | full usage, with examples |
 | `--version` | version |
+
+Exit codes: `0` success, `1` a runtime problem (unparseable settings file) or a
+`--check` path that is not denied, `2` a usage error.
 
 Narrow the block to reading only, leaving writes alone:
 

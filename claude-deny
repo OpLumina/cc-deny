@@ -4,30 +4,13 @@
 Writes `permissions.deny` rules into a Claude Code settings file so that the
 Read/Edit/Write/Glob/Grep/NotebookEdit tools refuse the given path.
 
-Usage:
-  claude-deny <path> [<path> ...]      deny one or more paths (user settings)
-  claude-deny --list                   show current deny rules
-  claude-deny --remove <path> ...      lift the deny rules for a path
-  claude-deny --check <path>           report whether a path is denied
-
-Scope (default --user):
-  --user      ~/.claude/settings.json            (all projects)
-  --project   <repo>/.claude/settings.json       (shared, committed)
-  --local     <repo>/.claude/settings.local.json (shared repo, private to you)
-  --settings <file>                              explicit file
-
-Other options:
-  -n, --dry-run   print what would change, write nothing
-  -q, --quiet     only report errors
-  --tools a,b,c   override the tool list (default: Read,Edit,Write,MultiEdit,
-                  NotebookEdit,Glob,Grep)
-  --no-recursive  deny only the path itself, not its contents
-  --absolute      always write //absolute rules instead of ~/ rules
-  -h, --help      this text
+A deny rule beats every allow rule and permission mode, including
+--dangerously-skip-permissions. Restart Claude Code for a change to apply.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -393,85 +376,143 @@ def _covers(rule: str, target: Path) -> bool:
 
 # --- argument parsing ------------------------------------------------------
 
+EPILOG = """\
+examples:
+  claude-deny ~/secrets              block a folder for every project
+  claude-deny .env config/creds.yml  paths relative to the current directory
+  claude-deny --project ./infra      block it for this repo, committed
+  claude-deny --list                 show what is currently blocked
+  claude-deny --check ~/.ssh         exit 0 if denied, 1 if not
+  claude-deny --remove ~/secrets     lift the rules again
+
+scopes:
+  --user (default)  ~/.claude/settings.json             every project
+  --project         <repo>/.claude/settings.json        this repo, committed
+  --local           <repo>/.claude/settings.local.json  this repo, private
+"""
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="claude-deny",
+        description="Block Claude Code from reading or touching a folder or file.",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        metavar="PATH",
+        help="folders or files to act on; absolute, relative or a bare filename",
+    )
+    parser.add_argument(
+        "--version", action="version", version="%(prog)s 1.1.0"
+    )
+
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "-l", "--list",
+        dest="action", action="store_const", const="list",
+        help="list current deny rules, grouped by path",
+    )
+    action.add_argument(
+        "-r", "--remove", "--allow", "--undo",
+        dest="action", action="store_const", const="remove",
+        help="lift the deny rules for the given paths",
+    )
+    action.add_argument(
+        "-c", "--check",
+        dest="action", action="store_const", const="check",
+        help="report whether paths are denied; exit 1 if any is not",
+    )
+    parser.set_defaults(action="add")
+
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--user", dest="scope", action="store_const", const="user",
+        help="write to ~/.claude/settings.json (default)",
+    )
+    scope.add_argument(
+        "--project", dest="scope", action="store_const", const="project",
+        help="write to <repo>/.claude/settings.json",
+    )
+    scope.add_argument(
+        "--local", dest="scope", action="store_const", const="local",
+        help="write to <repo>/.claude/settings.local.json",
+    )
+    scope.add_argument(
+        "--settings", metavar="FILE", default=None,
+        help="write to this settings file instead",
+    )
+    parser.set_defaults(scope="user")
+
+    parser.add_argument(
+        "-n", "--dry-run", action="store_true",
+        help="print the rules, write nothing",
+    )
+    parser.add_argument(
+        "-q", "--quiet", action="store_true", help="errors only",
+    )
+    parser.add_argument(
+        "--tools", type=_tool_list, default=list(DEFAULT_TOOLS),
+        metavar="LIST",
+        help="comma-separated tools to deny (default: %s)" % ",".join(DEFAULT_TOOLS),
+    )
+    parser.add_argument(
+        "--no-recursive", dest="recursive", action="store_false",
+        help="deny the path itself but not its contents",
+    )
+    parser.add_argument(
+        "--absolute", action="store_true",
+        help="always write //abs/path rules, never ~/",
+    )
+    return parser
+
+
+def _tool_list(value: str) -> list[str]:
+    tools = [t.strip() for t in value.split(",") if t.strip()]
+    if not tools:
+        raise argparse.ArgumentTypeError("expected a comma-separated list of tool names")
+    bad = [t for t in tools if not re.match(r"^[A-Za-z]\w*$", t)]
+    if bad:
+        raise argparse.ArgumentTypeError(
+            "not valid tool names: %s" % ", ".join(bad)
+        )
+    return tools
+
+
 def main(argv: list[str]) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
     opts = {
-        "scope": "user",
-        "settings": None,
-        "dry_run": False,
-        "quiet": False,
-        "tools": list(DEFAULT_TOOLS),
-        "recursive": True,
-        "absolute": False,
+        "scope": args.scope,
+        "settings": args.settings,
+        "dry_run": args.dry_run,
+        "quiet": args.quiet,
+        "tools": args.tools,
+        "recursive": args.recursive,
+        "absolute": args.absolute,
     }
-    action = "add"
-    raw_paths: list[str] = []
 
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a in ("-h", "--help"):
-            print(__doc__.strip())
-            return 0
-        elif a in ("--version",):
-            print("claude-deny 1.0.0")
-            return 0
-        elif a in ("-l", "--list"):
-            action = "list"
-        elif a in ("-r", "--remove", "--allow", "--undo"):
-            action = "remove"
-        elif a in ("-c", "--check"):
-            action = "check"
-        elif a == "--user":
-            opts["scope"] = "user"
-        elif a == "--project":
-            opts["scope"] = "project"
-        elif a == "--local":
-            opts["scope"] = "local"
-        elif a == "--settings":
-            i += 1
-            if i >= len(argv):
-                die("--settings needs a file path")
-            opts["settings"] = argv[i]
-        elif a in ("-n", "--dry-run"):
-            opts["dry_run"] = True
-        elif a in ("-q", "--quiet"):
-            opts["quiet"] = True
-        elif a == "--tools":
-            i += 1
-            if i >= len(argv):
-                die("--tools needs a comma-separated list")
-            opts["tools"] = [t.strip() for t in argv[i].split(",") if t.strip()]
-        elif a == "--no-recursive":
-            opts["recursive"] = False
-        elif a == "--absolute":
-            opts["absolute"] = True
-        elif a == "--":
-            raw_paths += argv[i + 1:]
-            break
-        elif a.startswith("-") and len(a) > 1:
-            die(f"unknown option {a!r} (try --help)")
-        else:
-            raw_paths.append(a)
-        i += 1
-
-    if action == "list":
+    if args.action == "list":
+        if args.paths:
+            parser.error("--list takes no PATH arguments")
         return cmd_list(opts)
 
-    if not raw_paths:
-        print(__doc__.strip(), file=sys.stderr)
-        return 2
+    if not args.paths:
+        parser.error("expected at least one PATH (try --help)")
 
-    targets = [(raw, resolve_target(raw)) for raw in raw_paths]
-
+    targets = [(raw, resolve_target(raw)) for raw in args.paths]
     for raw, target in targets:
         if target == HOME:
-            die("refusing to deny your entire home directory.")
-        if target == Path("/"):
-            die("refusing to deny /.")
+            parser.error("refusing to deny your entire home directory")
+        if target == Path(target.anchor):
+            parser.error("refusing to deny the filesystem root")
 
-    if action == "remove":
+    if args.action == "remove":
         return cmd_remove(targets, opts)
-    if action == "check":
+    if args.action == "check":
         return cmd_check(targets, opts)
     return cmd_add(targets, opts)
 
