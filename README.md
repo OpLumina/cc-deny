@@ -1,6 +1,6 @@
 # cc-deny
 
-A tool designed to block Claude Code from reading or touching a folder or file, from one
+A privacy tool designed to block Claude Code from reading or touching a folder or file, from one
 command.
 
 > **Not an official Anthropic product.** This is an independent, community
