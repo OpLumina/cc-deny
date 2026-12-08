@@ -40,9 +40,15 @@ def from_pattern(pattern):
 
 
 def rules_for(target, tools):
-    """The deny rules covering `target` and everything under it."""
+    """The deny rules covering `target` and everything under it.
+
+    A `/**` rule can never match a regular file, so it is left out for one
+    that already exists. For anything else -- a directory, a glob pattern, or
+    a path that does not exist yet -- both rules are written.
+    """
     pattern = to_pattern(target)
-    return [f"{tool}({p})" for tool in tools for p in (pattern, pattern + "/**")]
+    patterns = [pattern] if target.is_file() else [pattern, pattern + "/**"]
+    return [f"{tool}({p})" for tool in tools for p in patterns]
 
 
 def rule_target(rule):

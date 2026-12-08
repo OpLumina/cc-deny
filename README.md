@@ -140,6 +140,38 @@ cc-deny ~/.ssh ~/.aws
 cd ~/myproject && cc-deny .env config/creds.yaml
 ```
 
+### Folders, files and patterns
+
+All three work:
+
+```bash
+cc-deny ~/secrets           # a folder, and everything under it
+cc-deny ~/.ssh/id_rsa       # one specific file
+cc-deny ~/certs/*.pem       # your shell expands this to each matching file
+cc-deny '*.key'             # quoted, so the pattern itself becomes the rule
+```
+
+For a folder you get two rules per tool — the folder and `folder/**`. For a
+file that already exists you get one, since a `/**` rule can never match a
+regular file. A quoted glob is passed through as a pattern, which is how you
+block by extension; it is resolved against the current directory, so
+`'*.key'` becomes `~/myproject/*.key`.
+
+### Scope: user or project
+
+| Invocation | File | Applies to |
+| --- | --- | --- |
+| `cc-deny <path>` | `~/.claude/settings.json` | every project, machine-wide |
+| `cc-deny --project <path>` | `./.claude/settings.json` | that project, committed for the team |
+| `cc-deny --settings FILE <path>` | whatever you name | — |
+
+`--project` is literally `./.claude/settings.json` with no upward search, so
+run it from the repo root. For the private, gitignored project file use
+`--settings .claude/settings.local.json`.
+
+Deny rules from every layer Claude Code loads apply together — they do not
+override one another, so a user rule and a project rule both take effect.
+
 | Option | Effect |
 | --- | --- |
 | `-l`, `--list` | list the current deny rules |
@@ -148,10 +180,6 @@ cd ~/myproject && cc-deny .env config/creds.yaml
 | `--project` | use `./.claude/settings.json` instead of `~/.claude/settings.json` |
 | `--settings FILE` | use a specific settings file |
 | `--tools LIST` | comma-separated tools to deny, e.g. `--tools Read,Grep` for a read-only block |
-
-Default target is `~/.claude/settings.json`, which applies to every project.
-`--project` writes to `.claude/settings.json` **in the current directory**, so
-run it from the repo root.
 
 ## Behaviour worth knowing
 
