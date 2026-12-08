@@ -1,4 +1,4 @@
-# claude-deny's own backups / temp writes
+# cc-deny's own backups / temp writes
 *.bak
 *.tmp
 .test-settings.json

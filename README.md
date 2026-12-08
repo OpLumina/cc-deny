@@ -1,11 +1,15 @@
-# claude-deny
+# cc-deny
 
 Block Claude Code from reading or touching a folder, from one command.
 
+> **Not an official Anthropic product.** This is an independent, community
+> tool. It is not affiliated with, endorsed by, or sponsored by Anthropic.
+> Claude and Claude Code are trademarks of Anthropic, PBC.
+
 ```bash
-claude-deny ~/secrets            # Claude can no longer read or write anything under it
-claude-deny --list               # show what is blocked
-claude-deny --remove ~/secrets   # lift it again
+cc-deny ~/secrets            # Claude can no longer read or write anything under it
+cc-deny --list               # show what is blocked
+cc-deny --remove ~/secrets   # lift it again
 ```
 
 Python 3.8+, no dependencies, ~130 lines.
@@ -13,13 +17,13 @@ Python 3.8+, no dependencies, ~130 lines.
 ## Install
 
 ```bash
-git clone https://github.com/OpLumina/claude-deny.git
-cd claude-deny
+git clone https://github.com/OpLumina/cc-deny.git
+cd cc-deny
 ./install.sh
 ```
 
 Symlinks the script into `~/.local/bin` (pass another directory as an
-argument). Or just run `./claude-deny` in place.
+argument). Or just run `./cc-deny` in place.
 
 ## How it works
 
@@ -27,8 +31,8 @@ Claude Code reads a `permissions.deny` array from its settings files. A rule
 there is `Tool(path-pattern)`, and a deny rule beats every allow rule and
 permission mode — including `--dangerously-skip-permissions`.
 
-`claude-deny <path>` resolves the path and appends one rule per tool, for the
-path itself and for everything under it:
+`cc-deny <path>` resolves the path and appends one rule per tool, for the path
+itself and for everything under it:
 
 ```json
 {
@@ -54,8 +58,8 @@ Arguments can be absolute, relative to where you are, or a bare filename, and
 you can pass several at once:
 
 ```bash
-claude-deny ~/.ssh ~/.aws
-cd ~/myproject && claude-deny .env config/creds.yaml
+cc-deny ~/.ssh ~/.aws
+cd ~/myproject && cc-deny .env config/creds.yaml
 ```
 
 | Option | Effect |

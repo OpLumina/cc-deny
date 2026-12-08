@@ -42,7 +42,7 @@ def load(settings):
         return json.loads(settings.read_text() or "{}")
     except json.JSONDecodeError as e:
         sys.exit(
-            f"claude-deny: {settings} is not valid JSON ({e}).\n"
+            f"cc-deny: {settings} is not valid JSON ({e}).\n"
             "Claude Code silently ignores a settings file it cannot parse, so "
             "fix this first - otherwise a deny rule would do nothing."
         )
@@ -57,14 +57,14 @@ def save(settings, data):
 
 def main():
     ap = argparse.ArgumentParser(
-        prog="claude-deny",
+        prog="cc-deny",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="examples:\n"
-        "  claude-deny ~/secrets .env     block paths for every project\n"
-        "  claude-deny --list             show what is blocked\n"
-        "  claude-deny --remove ~/secrets unblock\n"
-        "  claude-deny --tools Read ~/x   block reads only\n",
+        "  cc-deny ~/secrets .env     block paths for every project\n"
+        "  cc-deny --list             show what is blocked\n"
+        "  cc-deny --remove ~/secrets unblock\n"
+        "  cc-deny --tools Read ~/x   block reads only\n",
     )
     ap.add_argument("paths", nargs="*", metavar="PATH")
     ap.add_argument("-l", "--list", action="store_true", help="list current deny rules")
