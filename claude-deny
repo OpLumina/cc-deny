@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""claude-deny - block Claude Code from accessing a folder or file.
+
+Writes `permissions.deny` rules into a Claude Code settings file so that the
+Read/Edit/Write/Glob/Grep/NotebookEdit tools refuse the given path.
+
+Usage:
+  claude-deny <path> [<path> ...]      deny one or more paths (user settings)
+  claude-deny --list                   show current deny rules
+  claude-deny --remove <path> ...      lift the deny rules for a path
+  claude-deny --check <path>           report whether a path is denied
+
+Scope (default --user):
+  --user      ~/.claude/settings.json            (all projects)
+  --project   <repo>/.claude/settings.json       (shared, committed)
+  --local     <repo>/.claude/settings.local.json (shared repo, private to you)
+  --settings <file>                              explicit file
+
+Other options:
+  -n, --dry-run   print what would change, write nothing
+  -q, --quiet     only report errors
+  --tools a,b,c   override the tool list (default: Read,Edit,Write,MultiEdit,
+                  NotebookEdit,Glob,Grep)
+  --no-recursive  deny only the path itself, not its contents
+  --absolute      always write //absolute rules instead of ~/ rules
+  -h, --help      this text
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+DEFAULT_TOOLS = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"]
+HOME = Path.home()
+
+# --- terminal colours ------------------------------------------------------
+
+_TTY = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def _c(code: str, text: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if _TTY else text
+
+
+def bold(t): return _c("1", t)
+def red(t): return _c("31", t)
+def green(t): return _c("32", t)
+def yellow(t): return _c("33", t)
+def dim(t): return _c("2", t)
+
+
+def die(msg: str, code: int = 1) -> "None":
+    print(f"{red('claude-deny:')} {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def warn(msg: str) -> None:
+    print(f"{yellow('warning:')} {msg}", file=sys.stderr)
+
+
+# --- path handling ---------------------------------------------------------
+
+def resolve_target(raw: str) -> Path:
+    """Turn a user-supplied path into an absolute, un-symlinked path.
+
+    Accepts absolute paths, relative paths and bare filenames (resolved
+    against the current directory). The path need not exist.
+    """
+    p = Path(os.path.expanduser(raw))
+    if not p.is_absolute():
+        p = Path.cwd() / p
+    # normalise .. and . without requiring existence
+    p = Path(os.path.normpath(str(p)))
+    try:
+        # follow symlinks on the parts that do exist, so denying a symlink
+        # also denies the real location
+        real = Path(os.path.realpath(str(p)))
+    except OSError:
+        real = p
+    return real
+
+
+def rule_path(target: Path, absolute: bool) -> str:
+    """Render a path in Claude Code settings syntax.
+
+    `~/foo` for paths under $HOME, `//abs/path` otherwise. Both forms are
+    anchored, unlike a bare relative pattern which resolves against the
+    settings file's own directory.
+    """
+    if not absolute:
+        try:
+            rel = target.relative_to(HOME)
+        except ValueError:
+            pass
+        else:
+            return "~/" + rel.as_posix() if rel.as_posix() != "." else "~"
+    return "//" + target.as_posix().lstrip("/")
+
+
+def rules_for(target: Path, tools: list[str], recursive: bool, absolute: bool) -> list[str]:
+    base = rule_path(target, absolute)
+    patterns = [base] + ([base.rstrip("/") + "/**"] if recursive else [])
+    return [f"{tool}({pat})" for tool in tools for pat in patterns]
+
+
+def rule_matches_path(rule: str, target: Path) -> bool:
+    """True if `rule` is one of ours for `target` (either path rendering)."""
+    m = re.match(r"^[A-Za-z]\w*\((.*)\)$", rule.strip())
+    if not m:
+        return False
+    pat = m.group(1).strip()
+    pat = pat[:-3] if pat.endswith("/**") else pat
+    if pat.startswith("~/"):
+        pat_path = HOME / pat[2:]
+    elif pat.startswith("//"):
+        pat_path = Path("/" + pat[2:])
+    elif pat.startswith("/"):
+        pat_path = Path(pat)
+    else:
+        return False
+    return Path(os.path.normpath(str(pat_path))) == target
+
+
+# --- settings file handling ------------------------------------------------
+
+def find_project_root(start: Path) -> Path | None:
+    """Nearest enclosing project directory, never $HOME or / themselves.
+
+    $HOME/.claude is the *user* settings directory, so treating $HOME as a
+    project would make --project an alias for --user.
+    """
+    for d in [start, *start.parents]:
+        if d in (HOME, Path(d.anchor)):
+            break
+        if (d / ".git").exists() or (d / ".claude").is_dir():
+            return d
+    return None
+
+
+def settings_path(scope: str, explicit: str | None) -> Path:
+    if explicit:
+        return Path(os.path.expanduser(explicit)).resolve()
+    if scope == "user":
+        return HOME / ".claude" / "settings.json"
+    root = find_project_root(Path.cwd())
+    if root is None:
+        die(
+            f"--{scope} needs a project: no .git or .claude directory found at or "
+            f"above {Path.cwd()}. Use --user for a machine-wide rule."
+        )
+    name = "settings.json" if scope == "project" else "settings.local.json"
+    return root / ".claude" / name
+
+
+def load_settings(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    text = path.read_text(encoding="utf-8")
+    if not text.strip():
+        return {}
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        die(
+            f"{path} is not valid JSON (line {e.lineno}, column {e.colno}: {e.msg}).\n"
+            f"  Claude Code ignores a settings file it cannot parse, so fix this "
+            f"first — otherwise the deny rules would silently do nothing."
+        )
+    if not isinstance(data, dict):
+        die(f"{path} must contain a JSON object at the top level.")
+    return data
+
+
+def save_settings(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        shutil.copy2(path, path.with_suffix(path.suffix + ".bak"))
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def deny_list(data: dict) -> list[str]:
+    perms = data.get("permissions")
+    if not isinstance(perms, dict):
+        return []
+    rules = perms.get("deny")
+    return list(rules) if isinstance(rules, list) else []
+
+
+def set_deny_list(data: dict, rules: list[str]) -> None:
+    perms = data.setdefault("permissions", {})
+    if not isinstance(perms, dict):
+        die("permissions must be a JSON object in the settings file.")
+    if rules:
+        perms["deny"] = rules
+    else:
+        perms.pop("deny", None)
+        if not perms:
+            data.pop("permissions", None)
+
+
+# --- commands --------------------------------------------------------------
+
+def cmd_add(targets, opts) -> int:
+    path = settings_path(opts["scope"], opts["settings"])
+    data = load_settings(path)
+    existing = deny_list(data)
+    added: list[str] = []
+
+    for raw, target in targets:
+        if not target.exists():
+            warn(f"{target} does not exist yet; the rule is still written.")
+        elif target.is_file() and opts["recursive"]:
+            pass  # the /** rule is harmless for a file
+        new = rules_for(target, opts["tools"], opts["recursive"], opts["absolute"])
+        for rule in new:
+            if rule not in existing:
+                existing.append(rule)
+                added.append(rule)
+        if not opts["quiet"]:
+            label = bold(str(target))
+            print(f"{green('denied')} {label}" if added else f"{dim('already denied')} {label}")
+
+    if not added:
+        if not opts["quiet"]:
+            print(dim(f"no changes to {path}"))
+        return 0
+
+    set_deny_list(data, existing)
+    if opts["dry_run"]:
+        print(dim(f"-- dry run, {path} unchanged --"))
+        for rule in added:
+            print("  + " + rule)
+        return 0
+
+    save_settings(path, data)
+    if not opts["quiet"]:
+        for rule in added:
+            print("  + " + dim(rule))
+        print(f"\nwrote {len(added)} rule(s) to {path}")
+        print(dim("Restart Claude Code (or run /permissions) for this to take effect."))
+    return 0
+
+
+def cmd_remove(targets, opts) -> int:
+    path = settings_path(opts["scope"], opts["settings"])
+    data = load_settings(path)
+    existing = deny_list(data)
+    removed: list[str] = []
+
+    for raw, target in targets:
+        keep = []
+        for rule in existing:
+            if rule_matches_path(rule, target):
+                removed.append(rule)
+            else:
+                keep.append(rule)
+        existing = keep
+        if not opts["quiet"]:
+            print(
+                f"{green('allowed again')} {bold(str(target))}"
+                if removed
+                else f"{dim('no rule found for')} {target}"
+            )
+
+    if not removed:
+        return 0
+    set_deny_list(data, existing)
+    if opts["dry_run"]:
+        print(dim(f"-- dry run, {path} unchanged --"))
+        for rule in removed:
+            print("  - " + rule)
+        return 0
+    save_settings(path, data)
+    if not opts["quiet"]:
+        for rule in removed:
+            print("  - " + dim(rule))
+        print(f"\nremoved {len(removed)} rule(s) from {path}")
+    return 0
+
+
+def cmd_list(opts) -> int:
+    scopes = (
+        [(opts["scope"], settings_path(opts["scope"], opts["settings"]))]
+        if opts["settings"] or opts["scope"] != "user"
+        else [("user", HOME / ".claude" / "settings.json")]
+        + [
+            (s, p)
+            for s, p in _project_candidates()
+            if p is not None
+        ]
+    )
+    any_rules = False
+    seen: set[Path] = set()
+    for scope, path in scopes:
+        if path in seen:
+            continue
+        seen.add(path)
+        if not path.exists():
+            continue
+        rules = deny_list(load_settings(path))
+        if not rules:
+            continue
+        any_rules = True
+        print(f"{bold(scope)}  {dim(str(path))}")
+        for p, group in _group_by_path(rules).items():
+            print(f"  {p}")
+            print(f"    {dim(', '.join(group))}")
+        print()
+    if not any_rules:
+        print(dim("no deny rules configured"))
+    return 0
+
+
+def _project_candidates():
+    root = find_project_root(Path.cwd())
+    if root is None:
+        return []
+    return [
+        ("project", root / ".claude" / "settings.json"),
+        ("local", root / ".claude" / "settings.local.json"),
+    ]
+
+
+def _group_by_path(rules: list[str]) -> dict:
+    out: dict[str, list[str]] = {}
+    for rule in rules:
+        m = re.match(r"^([A-Za-z]\w*)\((.*)\)$", rule.strip())
+        if not m:
+            out.setdefault(rule, []).append("(raw rule)")
+            continue
+        tool, pat = m.group(1), m.group(2).strip()
+        key = pat[:-3].rstrip("/") if pat.endswith("/**") else pat
+        out.setdefault(key, [])
+        if tool not in out[key]:
+            out[key].append(tool)
+    return out
+
+
+def cmd_check(targets, opts) -> int:
+    paths = [settings_path("user", None)] + [p for _, p in _project_candidates()]
+    if opts["settings"]:
+        paths = [settings_path(opts["scope"], opts["settings"])]
+    all_rules: list[tuple[Path, str]] = []
+    for path in paths:
+        if path.exists():
+            all_rules += [(path, r) for r in deny_list(load_settings(path))]
+
+    worst = 0
+    for raw, target in targets:
+        hits = [
+            (path, rule)
+            for path, rule in all_rules
+            if rule_matches_path(rule, target) or _covers(rule, target)
+        ]
+        if hits:
+            tools = sorted({re.match(r"^([A-Za-z]\w*)\(", r).group(1) for _, r in hits if re.match(r"^([A-Za-z]\w*)\(", r)})
+            print(f"{red('DENIED')}  {bold(str(target))}  {dim('via ' + ', '.join(tools))}")
+            for path in sorted({p for p, _ in hits}):
+                print(f"         {dim(str(path))}")
+        else:
+            print(f"{green('allowed')} {target}")
+            worst = 1
+    return worst
+
+
+def _covers(rule: str, target: Path) -> bool:
+    """True if a /** rule on an ancestor directory covers `target`."""
+    m = re.match(r"^[A-Za-z]\w*\((.*)\)$", rule.strip())
+    if not m:
+        return False
+    pat = m.group(1).strip()
+    if not pat.endswith("/**"):
+        return False
+    pat = pat[:-3]
+    if pat.startswith("~/"):
+        base = HOME / pat[2:]
+    elif pat.startswith("//"):
+        base = Path("/" + pat[2:])
+    elif pat.startswith("/"):
+        base = Path(pat)
+    else:
+        return False
+    base = Path(os.path.normpath(str(base)))
+    return base == target or base in target.parents
+
+
+# --- argument parsing ------------------------------------------------------
+
+def main(argv: list[str]) -> int:
+    opts = {
+        "scope": "user",
+        "settings": None,
+        "dry_run": False,
+        "quiet": False,
+        "tools": list(DEFAULT_TOOLS),
+        "recursive": True,
+        "absolute": False,
+    }
+    action = "add"
+    raw_paths: list[str] = []
+
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        elif a in ("--version",):
+            print("claude-deny 1.0.0")
+            return 0
+        elif a in ("-l", "--list"):
+            action = "list"
+        elif a in ("-r", "--remove", "--allow", "--undo"):
+            action = "remove"
+        elif a in ("-c", "--check"):
+            action = "check"
+        elif a == "--user":
+            opts["scope"] = "user"
+        elif a == "--project":
+            opts["scope"] = "project"
+        elif a == "--local":
+            opts["scope"] = "local"
+        elif a == "--settings":
+            i += 1
+            if i >= len(argv):
+                die("--settings needs a file path")
+            opts["settings"] = argv[i]
+        elif a in ("-n", "--dry-run"):
+            opts["dry_run"] = True
+        elif a in ("-q", "--quiet"):
+            opts["quiet"] = True
+        elif a == "--tools":
+            i += 1
+            if i >= len(argv):
+                die("--tools needs a comma-separated list")
+            opts["tools"] = [t.strip() for t in argv[i].split(",") if t.strip()]
+        elif a == "--no-recursive":
+            opts["recursive"] = False
+        elif a == "--absolute":
+            opts["absolute"] = True
+        elif a == "--":
+            raw_paths += argv[i + 1:]
+            break
+        elif a.startswith("-") and len(a) > 1:
+            die(f"unknown option {a!r} (try --help)")
+        else:
+            raw_paths.append(a)
+        i += 1
+
+    if action == "list":
+        return cmd_list(opts)
+
+    if not raw_paths:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+
+    targets = [(raw, resolve_target(raw)) for raw in raw_paths]
+
+    for raw, target in targets:
+        if target == HOME:
+            die("refusing to deny your entire home directory.")
+        if target == Path("/"):
+            die("refusing to deny /.")
+
+    if action == "remove":
+        return cmd_remove(targets, opts)
+    if action == "check":
+        return cmd_check(targets, opts)
+    return cmd_add(targets, opts)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)

@@ -1,0 +1,7 @@
+# claude-deny's own backups / temp writes
+*.bak
+*.tmp
+.test-settings.json
+
+__pycache__/
+*.py[cod]
