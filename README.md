@@ -1,6 +1,7 @@
 # cc-deny
 
-Block Claude Code from reading or touching a folder, from one command.
+Block Claude Code from reading or touching a folder or file, from one
+command.
 
 > **Not an official Anthropic product.** This is an independent, community
 > tool. It is not affiliated with, endorsed by, or sponsored by Anthropic.
@@ -12,7 +13,7 @@ cc-deny --list               # show what is blocked
 cc-deny --remove ~/secrets   # lift it again
 ```
 
-Python 3.8+, no dependencies, ~140 lines. Linux, macOS and Windows.
+Python 3.8+, no dependencies, ~150 lines. Linux, macOS and Windows.
 
 ## Install
 
@@ -101,8 +102,8 @@ Claude Code reads a `permissions.deny` array from its settings files. A rule
 there is `Tool(path-pattern)`, and a deny rule beats every allow rule and
 permission mode — including `--dangerously-skip-permissions`.
 
-`cc-deny <path>` resolves the path and appends one rule per tool, for the path
-itself and for everything under it:
+`cc-deny <path>` resolves the path and appends one rule per tool — for the
+path itself, and for everything under it when the path can have contents:
 
 ```json
 {
@@ -125,10 +126,10 @@ what you want.
 
 On Windows the home-relative form is identical, and the settings file is
 `%USERPROFILE%\.claude\settings.json`. A path outside your home directory
-carries its drive letter, as `//C:/path/to/thing` — I have verified that
-round-trips correctly through this tool, but **not** that Claude Code on
-Windows matches that exact spelling. If you block something off your home
-drive there, check it took effect with `/permissions` before relying on it.
+carries its drive letter, as `//C:/path/to/thing`. That round-trips correctly
+through this tool, but whether Claude Code on Windows matches that exact
+spelling is unconfirmed. If you block something off your home drive there,
+check it took effect with `/permissions` before relying on it.
 
 ## Usage
 
@@ -172,8 +173,13 @@ run it from the repo root. For the private, gitignored project file use
 Deny rules from every layer Claude Code loads apply together — they do not
 override one another, so a user rule and a project rule both take effect.
 
+### All options
+
+`cc-deny --help` prints this with examples.
+
 | Option | Effect |
 | --- | --- |
+| `-h`, `--help` | usage and examples |
 | `-l`, `--list` | list the current deny rules |
 | `-r`, `--remove` | lift the rules for the given paths |
 | `-n`, `--dry-run` | print the rules, write nothing |
@@ -189,7 +195,7 @@ override one another, so a user rule and a project rule both take effect.
   sense of safety. The tool stops and tells you where the problem is.
 - **A `.bak` copy** of the settings file is kept next to it on every write.
 - **Rules are never duplicated**, and your other settings keys are preserved.
-- **It refuses `$HOME` and `/`.**
+- **It refuses your home directory and the filesystem root**, on any platform.
 - **Symlinks are resolved**, so blocking a link blocks its target.
 
 ### Limitation: Bash
