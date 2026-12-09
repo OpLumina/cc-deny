@@ -95,15 +95,14 @@ glob is resolved against the current directory, so `'*.key'` run in
 
 | Tool | What denying it blocks |
 | --- | --- |
-| `Read` | reading a file — text, images, PDFs, notebooks — and searching it with `Grep` or `Glob`. Also blocks `Edit` and `Write` on the same path, `@file` mentions and pasted image paths |
-| `Edit` | every tool that changes a file: `Edit`, `Write`, `NotebookEdit`, `MultiEdit` |
+| `Read` | reading a file |
+| `Edit` | changing a file |
 
-Both by default, which is the full block. `Read` already implies no edits and
-no writes, so the one gap it leaves is `NotebookEdit` — hence both.
+Both by default.
 
 ```bash
-cc-deny --tools Read ~/archive   # unreadable, unsearchable, unwritable
-cc-deny --tools Edit ~/vendor    # readable, but nothing can change it
+cc-deny --tools Read ~/archive   # unreadable
+cc-deny --tools Edit ~/vendor    # readable, but unchangeable
 ```
 
 
