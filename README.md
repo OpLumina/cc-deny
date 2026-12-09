@@ -87,7 +87,7 @@ glob is resolved against the current directory, so `'*.key'` run in
 | `--project` | use `./.claude/settings.json` instead of `~/.claude/settings.json` |
 | `--managed` | use the machine-wide managed policy file — see [Scope](#scope) |
 | `--settings FILE` | use a specific settings file |
-| `--tools LIST` | comma-separated tools to deny: `Read`, `Edit`, or both (the default) |
+| `--tools LIST` | comma-separated tools to deny — see [Tools](#tools) |
 | `-h`, `--help` | usage and examples |
 
 
@@ -106,21 +106,16 @@ cc-deny --tools Read ~/archive   # unreadable, unsearchable, unwritable
 cc-deny --tools Edit ~/vendor    # readable, but nothing can change it
 ```
 
-These are the only two tool names Claude Code matches against a path. It
-accepts `Write(path)`, `MultiEdit(path)`, `NotebookEdit(path)`, `Glob(path)`
-and `Grep(path)` and then never matches them, so `--tools` takes those names
-and writes whichever of the two does match, telling you when it does.
-`cc-deny --list` marks such rules if a version before 1.3.0 left any behind;
-`--remove` and re-add replaces them.
+`Read` and `Edit` are the only tool names Claude Code matches against a path.
+`Write`, `MultiEdit`, `NotebookEdit`, `Glob` and `Grep` are accepted and then
+never matched, so `--tools` takes those names and writes whichever of the two
+does match, saying so when it does. Any other name is an error. `--list` marks
+inert rules left by a version before 1.3.0; `--remove` and re-add replaces
+them.
 
-To block a tool outright rather than under a path — no `Grep` anywhere, say —
-the rule is the bare tool name with no parentheses. cc-deny is path-based and
-does not write those: add `"Grep"` to `permissions.deny` yourself, or use
-`/permissions`.
-
-`--tools` passes an unrecognised name straight through, so you can write a
-rule for a tool cc-deny knows nothing about — but `Bash` will not do what you
-expect, for the reason in [Limitation: Bash](#limitation-bash).
+Blocking a tool everywhere rather than under a path — no `Grep` at all — is a
+bare tool name, which cc-deny does not write. Add `"Grep"` to
+`permissions.deny` yourself, or use `/permissions`.
 
 
 ### Scope

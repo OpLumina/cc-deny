@@ -83,11 +83,10 @@ class ResolveToolsTests(unittest.TestCase):
         tools, _ = cli.resolve_tools(["Read", "Grep", "Glob", "Write", "Edit"])
         self.assertEqual(tools, ["Read", "Edit"])
 
-    def test_unknown_tool_passes_through(self):
-        # --tools is documented as passing names through; Bash is the example.
-        tools, notes = cli.resolve_tools(["Bash"])
-        self.assertEqual(tools, ["Bash"])
-        self.assertEqual(notes, [])
+    def test_a_tool_that_is_not_a_file_tool_is_rejected(self):
+        for name in ("Bash", "WebFetch", "Reed"):
+            with self.assertRaises(ValueError):
+                cli.resolve_tools([name])
 
     def test_blank_entries_are_dropped(self):
         tools, _ = cli.resolve_tools(["Read", " ", ""])
@@ -244,6 +243,11 @@ class SettingsFileTests(unittest.TestCase):
         self.assertNotIn("Bash(rm:*)  <-", text)
         self.assertNotIn("  Glob  <-", text)
         self.assertIn("1 rule(s) marked above", text)
+
+    def test_unknown_tool_exits_with_usage(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.run_cli("/tmp/blocked", "--tools", "Bash")
+        self.assertEqual(caught.exception.code, 2)
 
     def test_empty_tools_is_an_error(self):
         with self.assertRaises(SystemExit) as caught:

@@ -27,8 +27,9 @@ from pathlib import Path
 # Read does not cover NotebookEdit, which is why a full block needs both.
 TOOLS = ["Read", "Edit"]
 
-# Names people reach for, and the ones older versions of cc-deny wrote. Each
-# resolves to the rule that actually matches the path.
+# The other file tools. Named in --tools because they are what people reach
+# for, and because older versions of cc-deny wrote them; each resolves to the
+# rule that actually matches the path.
 ALIASES = {
     "Write": "Edit",
     "MultiEdit": "Edit",
@@ -53,16 +54,18 @@ HOME = Path.home()
 def resolve_tools(names):
     """Map requested tool names onto the ones matched against paths.
 
-    Returns `(tools, notes)`. A name outside ALIASES passes through untouched,
-    so `--tools` can still reach a tool cc-deny knows nothing about. `notes`
-    records every rewrite, so the caller can say what it wrote instead of
-    quietly substituting something else.
+    Returns `(tools, notes)`, where `notes` records each rewrite so the caller
+    can say what it wrote rather than substituting quietly. Raises ValueError
+    on anything that is not a file tool: cc-deny writes `Tool(path)` rules, and
+    a tool that is not matched against a path has no business in one.
     """
     tools, notes = [], []
     for raw in names:
         name = raw.strip()
         if not name:
             continue
+        if name not in TOOLS and name not in ALIASES:
+            raise ValueError(name)
         tool = ALIASES.get(name, name)
         if tool != name:
             notes.append(f"{name}(path) is never matched - writing {tool} instead")
@@ -252,7 +255,13 @@ def main(argv=None):
         changed = [r for r in deny if rule_target(r) in targets]
         deny[:] = [r for r in deny if r not in changed]
     else:
-        tools, notes = resolve_tools(args.tools.split(","))
+        try:
+            tools, notes = resolve_tools(args.tools.split(","))
+        except ValueError as e:
+            ap.error(
+                f"--tools does not take {e}. Valid names: "
+                + ", ".join(TOOLS + list(ALIASES))
+            )
         if not tools:
             ap.error("--tools needs at least one tool name")
         for note in notes:
