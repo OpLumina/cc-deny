@@ -221,7 +221,7 @@ def main(argv=None):
         for rule in deny:
             m = re.fullmatch(r"(\w+)\((.*)\)", rule.strip())
             if m and m.group(1) in NEVER_MATCHED and m.group(2) != "*":
-                print(f"  {rule}  <- never matched, see --help")
+                print(f"  {rule}  <- never matched by Claude Code, remove it")
                 inert += 1
             else:
                 print("  " + rule)

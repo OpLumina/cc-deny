@@ -106,16 +106,6 @@ cc-deny --tools Read ~/archive   # unreadable, unsearchable, unwritable
 cc-deny --tools Edit ~/vendor    # readable, but nothing can change it
 ```
 
-These two are the whole list. `Write`, `MultiEdit`, `NotebookEdit`, `Glob` and
-`Grep` take a path in a deny rule and are then never matched against it, so
-`--tools` rejects them rather than writing a rule that does nothing — as it
-rejects any other name. `--list` flags such rules if a version before 1.3.0
-left any behind; `--remove` and re-add replaces them.
-
-Blocking a tool everywhere rather than under a path — no `Grep` at all — is a
-bare tool name, which cc-deny does not write. Add `"Grep"` to
-`permissions.deny` yourself, or use `/permissions`.
-
 
 ### Scope
 
