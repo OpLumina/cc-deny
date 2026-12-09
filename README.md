@@ -15,6 +15,8 @@ cc-deny --remove ~/secrets   # lift it again
 
 Python 3.8+, no dependencies. Linux, macOS and Windows.
 
+---
+
 ## Install
 
 **Linux / macOS**
@@ -53,6 +55,8 @@ To uninstall:
 anything. Clear them first with `cc-deny --remove <path>` if that is what you
 want.
 
+---
+
 ## Usage
 
 ```bash
@@ -76,6 +80,7 @@ glob is resolved against the current directory, so `'*.key'` run in
 | `--settings FILE` | use a specific settings file |
 | `--tools LIST` | comma-separated tools to deny, e.g. `--tools Read,Grep` for a read-only block |
 | `-h`, `--help` | usage and examples |
+
 
 ### Tools
 
@@ -105,6 +110,7 @@ cc-deny --tools Write,Edit ~/vendor        # editable? no. readable? yes.
 seven — but `Bash` will not do what you expect, for the reason in
 [Limitation: Bash](#limitation-bash).
 
+
 ### Scope
 
 | Invocation | File | Applies to |
@@ -117,6 +123,8 @@ seven — but `Bash` will not do what you expect, for the reason in
 run it from the repo root. For the private, gitignored project file use
 `--settings .claude/settings.local.json`. Deny rules from every layer Claude
 Code loads apply together — they do not override one another.
+
+---
 
 ## How it works
 
@@ -151,6 +159,8 @@ home-relative form is identical. A path on another drive renders as
 Code on Windows matches that exact spelling is unconfirmed — check with
 `/permissions` before relying on it.
 
+---
+
 ## Notes
 
 - **Restart Claude Code** for a change to take effect; settings load at startup.
@@ -164,6 +174,7 @@ Code on Windows matches that exact spelling is unconfirmed — check with
 - **It refuses your home directory and the filesystem root**, on any platform.
 - **Symlinks are resolved**, so blocking a link blocks its target.
 
+
 ### Limitation: Bash
 
 These rules govern the file tools. `Bash` is matched on the command string,
@@ -171,6 +182,8 @@ not on paths, so `cat ~/secrets/key` is not covered by `Read(~/secrets/**)`.
 If you need that closed too, add a `Bash` deny rule or a `PreToolUse` hook.
 Truly sensitive material is better kept outside any directory a Claude session
 is ever pointed at.
+
+---
 
 ## Development
 
@@ -188,6 +201,8 @@ Run from the source tree without installing, and run the tests:
 PYTHONPATH=src python3 -m cc_deny --list
 python3 -m unittest discover -s tests
 ```
+
+---
 
 ## License
 
