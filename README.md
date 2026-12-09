@@ -19,16 +19,13 @@ Python 3.8+, no dependencies. Linux, macOS and Windows.
 
 ## Install
 
-**With pipx, no clone** — the shortest route on any platform, and the one that
-puts `cc-deny` on your `PATH` without a launcher script:
+**With pipx, no clone.** Not on PyPI, so install from the repository:
 
 ```bash
 pipx install git+https://github.com/OpLumina/cc-deny.git
 ```
 
-`pip install git+https://github.com/OpLumina/cc-deny.git` works the same way if
-you would rather not use pipx. cc-deny is not on PyPI — install it from the
-repository.
+`pip install git+https://github.com/OpLumina/cc-deny.git` does the same.
 
 **From a clone — Linux / macOS**
 
@@ -96,55 +93,34 @@ glob is resolved against the current directory, so `'*.key'` run in
 
 ### Tools
 
-Claude Code matches only two tool names against a file path, and between them
-they cover every built-in file tool:
-
 | Tool | What denying it blocks |
 | --- | --- |
-| `Read` | reading a file — text, images, PDFs, notebooks — and searching it with Grep or Glob. Also blocks `Edit` and `Write` on the same path, `@file` mentions, pasted image paths, and the names of matching files in directory listings |
+| `Read` | reading a file — text, images, PDFs, notebooks — and searching it with `Grep` or `Glob`. Also blocks `Edit` and `Write` on the same path, `@file` mentions and pasted image paths |
 | `Edit` | every tool that changes a file: `Edit`, `Write`, `NotebookEdit`, `MultiEdit` |
 
-Both are denied by default, which is the full block. `--tools` narrows it:
+Both by default, which is the full block. `Read` already implies no edits and
+no writes, so the one gap it leaves is `NotebookEdit` — hence both.
 
 ```bash
-cc-deny --tools Read ~/archive        # unreadable, unsearchable, unwritable
-cc-deny --tools Edit ~/vendor         # readable, but nothing can change it
+cc-deny --tools Read ~/archive   # unreadable, unsearchable, unwritable
+cc-deny --tools Edit ~/vendor    # readable, but nothing can change it
 ```
 
-`Read` already implies no edits and no writes, so `--tools Read` is close to a
-total block — the gap is `NotebookEdit`, which a `Read` rule does not cover.
-That is the whole reason the default writes both.
+These are the only two tool names Claude Code matches against a path. It
+accepts `Write(path)`, `MultiEdit(path)`, `NotebookEdit(path)`, `Glob(path)`
+and `Grep(path)` and then never matches them, so `--tools` takes those names
+and writes whichever of the two does match, telling you when it does.
+`cc-deny --list` marks such rules if a version before 1.3.0 left any behind;
+`--remove` and re-add replaces them.
 
-#### Why not Write, Glob, Grep and the rest
+To block a tool outright rather than under a path — no `Grep` anywhere, say —
+the rule is the bare tool name with no parentheses. cc-deny is path-based and
+does not write those: add `"Grep"` to `permissions.deny` yourself, or use
+`/permissions`.
 
-Claude Code **accepts** a path-scoped rule for the other file tools and then
-never matches a read, search or edit against it. A `Grep(~/secrets/**)` rule
-parses, loads without a warning, shows up in `/permissions`, and stops
-nothing. Earlier versions of cc-deny wrote five such rules per path.
-
-So those names are now mapped onto the rule that does match, and cc-deny says
-so when it does it:
-
-```console
-$ cc-deny --tools Read,Grep,Glob ~/archive
-cc-deny: Grep(path) is never matched - writing Read instead
-cc-deny: Glob(path) is never matched - writing Read instead
-+ Read(~/archive)
-+ Read(~/archive/**)
-```
-
-If an older version left inert rules in your settings, `cc-deny --list` marks
-them. Replacing them is two commands, and nothing else in the file is touched:
-
-```bash
-cc-deny --list                 # look for "never matched"
-cc-deny --remove ~/secrets     # drop the old rules for that path
-cc-deny ~/secrets              # write the ones that match
-```
-
-`--tools` still passes an unrecognised name straight through, so you can write
-a rule for a tool cc-deny knows nothing about — but `Bash` will not do what
-you expect, for the reason in [Limitation: Bash](#limitation-bash).
+`--tools` passes an unrecognised name straight through, so you can write a
+rule for a tool cc-deny knows nothing about — but `Bash` will not do what you
+expect, for the reason in [Limitation: Bash](#limitation-bash).
 
 
 ### Scope
@@ -161,12 +137,10 @@ run it from the repo root. For the private, gitignored project file use
 `--settings .claude/settings.local.json`. Deny rules from every layer Claude
 Code loads apply together — they do not override one another.
 
-`--managed` writes the enterprise policy file, which needs the rights to write
-it and binds every user on the machine. A deny there cannot be lifted by a
-user-level allow, which is the point of it. Because that reaches past the
-person running the command, cc-deny will not write a managed file unless you
-ask for it by name — pointing `--settings` at one errors out and tells you to
-pass `--managed` instead. The paths are:
+`--managed` writes the enterprise policy file. It needs the rights to write
+it, binds every user on the machine, and cannot be lifted by a user-level
+allow. Pointing `--settings` at one of these paths errors out and tells you to
+pass `--managed`, so it is not somewhere you land by accident:
 
 | Platform | File |
 | --- | --- |
@@ -198,10 +172,6 @@ path itself, and for everything under it when the path can have contents:
 }
 ```
 
-That is the entire output for `cc-deny ~/secrets`. Four rules, not eighteen,
-because `Read` and `Edit` are the only tool names Claude Code matches against
-a path — see [Tools](#tools).
-
 Paths under your home directory are written as `~/…`, anything else as
 `//absolute/path`. A folder gets two rules per tool; a file that already exists
 gets one, since a `/**` rule can never match a regular file.
@@ -219,10 +189,8 @@ Code on Windows matches that exact spelling is unconfirmed — check with
 - **No restart needed.** Claude Code watches its settings files, and `deny`
   rules apply as soon as they are written — including to a session already
   running. Check with `/permissions`.
-- **Managed settings need `--managed`.** Writing machine-wide policy is a
-  supported thing to do; stumbling into it is not. See [Scope](#scope).
-- **A failed write changes nothing.** No permission, a read-only filesystem, a
-  path that cannot hold a file — cc-deny reports it and exits.
+- **A failed write changes nothing** — no permission, a read-only filesystem,
+  an unwritable path: cc-deny reports it and exits.
 - **Invalid JSON is refused.** Claude Code silently ignores a settings file it
   cannot parse, so writing a rule into a broken one would give you a false
   sense of safety.
