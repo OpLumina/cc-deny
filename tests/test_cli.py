@@ -58,39 +58,29 @@ class RulesForTests(unittest.TestCase):
             self.assertEqual(len(cli.rules_for(Path(d), ["Read", "Edit", "Grep"])), 6)
 
 
-class ResolveToolsTests(unittest.TestCase):
+class ParseToolsTests(unittest.TestCase):
     def test_default_is_the_two_path_matched_tools(self):
         self.assertEqual(cli.TOOLS, ["Read", "Edit"])
 
-    def test_write_family_becomes_edit(self):
-        for name in ("Write", "MultiEdit", "NotebookEdit"):
-            tools, notes = cli.resolve_tools([name])
-            self.assertEqual(tools, ["Edit"])
-            self.assertEqual(len(notes), 1)
+    def test_both_tools_in_order(self):
+        self.assertEqual(cli.parse_tools("Read,Edit"), ["Read", "Edit"])
+        self.assertEqual(cli.parse_tools("Edit,Read"), ["Edit", "Read"])
 
-    def test_search_tools_become_read(self):
-        for name in ("Glob", "Grep"):
-            tools, notes = cli.resolve_tools([name])
-            self.assertEqual(tools, ["Read"])
-            self.assertEqual(len(notes), 1)
+    def test_duplicates_collapse(self):
+        self.assertEqual(cli.parse_tools("Read,Read"), ["Read"])
 
-    def test_read_and_edit_pass_through_without_a_note(self):
-        tools, notes = cli.resolve_tools(["Read", "Edit"])
-        self.assertEqual(tools, ["Read", "Edit"])
-        self.assertEqual(notes, [])
+    def test_whitespace_and_blanks_are_ignored(self):
+        self.assertEqual(cli.parse_tools(" Read , ,Edit "), ["Read", "Edit"])
 
-    def test_aliases_collapse_without_duplicating(self):
-        tools, _ = cli.resolve_tools(["Read", "Grep", "Glob", "Write", "Edit"])
-        self.assertEqual(tools, ["Read", "Edit"])
+    def test_tools_never_matched_against_a_path_are_rejected(self):
+        for name in cli.NEVER_MATCHED:
+            with self.assertRaises(ValueError):
+                cli.parse_tools(name)
 
     def test_a_tool_that_is_not_a_file_tool_is_rejected(self):
-        for name in ("Bash", "WebFetch", "Reed"):
+        for name in ("Bash", "WebFetch", "Reed", "read"):
             with self.assertRaises(ValueError):
-                cli.resolve_tools([name])
-
-    def test_blank_entries_are_dropped(self):
-        tools, _ = cli.resolve_tools(["Read", " ", ""])
-        self.assertEqual(tools, ["Read"])
+                cli.parse_tools(name)
 
 
 class ManagedSettingsTests(unittest.TestCase):
@@ -198,10 +188,6 @@ class SettingsFileTests(unittest.TestCase):
             ],
         )
 
-    def test_legacy_tool_names_write_matching_rules(self):
-        self.run_cli("/tmp/blocked", "--tools", "Glob,Grep")
-        self.assertEqual(self.deny(), ["Read(//tmp/blocked)", "Read(//tmp/blocked/**)"])
-
     def test_remove_strips_rules_an_older_version_wrote(self):
         self.settings.write_text(
             json.dumps(
@@ -238,16 +224,17 @@ class SettingsFileTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             cli.main(["--settings", str(self.settings), "--list"])
         text = out.getvalue()
-        self.assertIn("Glob(//tmp/blocked/**)  <- never matched, use Read", text)
+        self.assertIn("Glob(//tmp/blocked/**)  <- never matched", text)
         # A bare tool name does match every call, and a Bash rule is not ours.
         self.assertNotIn("Bash(rm:*)  <-", text)
         self.assertNotIn("  Glob  <-", text)
         self.assertIn("1 rule(s) marked above", text)
 
     def test_unknown_tool_exits_with_usage(self):
-        with self.assertRaises(SystemExit) as caught:
-            self.run_cli("/tmp/blocked", "--tools", "Bash")
-        self.assertEqual(caught.exception.code, 2)
+        for name in ("Bash", "Grep"):
+            with self.assertRaises(SystemExit) as caught:
+                self.run_cli("/tmp/blocked", "--tools", name)
+            self.assertEqual(caught.exception.code, 2)
 
     def test_empty_tools_is_an_error(self):
         with self.assertRaises(SystemExit) as caught:

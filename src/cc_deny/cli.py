@@ -27,16 +27,10 @@ from pathlib import Path
 # Read does not cover NotebookEdit, which is why a full block needs both.
 TOOLS = ["Read", "Edit"]
 
-# The other file tools. Named in --tools because they are what people reach
-# for, and because older versions of cc-deny wrote them; each resolves to the
-# rule that actually matches the path.
-ALIASES = {
-    "Write": "Edit",
-    "MultiEdit": "Edit",
-    "NotebookEdit": "Edit",
-    "Glob": "Read",
-    "Grep": "Read",
-}
+# The other file tools. Claude Code accepts a path-scoped rule for each and
+# then never matches it, so cc-deny will not write one -- but older versions
+# did, and --list flags any still sitting in a settings file.
+NEVER_MATCHED = ("Write", "MultiEdit", "NotebookEdit", "Glob", "Grep")
 
 # Claude Code's enterprise policy layer: machine-wide, and a deny here cannot
 # be overridden by a user-level allow. Administering it is a legitimate use of
@@ -51,27 +45,23 @@ MANAGED_SETTINGS = (
 HOME = Path.home()
 
 
-def resolve_tools(names):
-    """Map requested tool names onto the ones matched against paths.
+def parse_tools(value):
+    """The tools named in a `--tools` value, in order, without duplicates.
 
-    Returns `(tools, notes)`, where `notes` records each rewrite so the caller
-    can say what it wrote rather than substituting quietly. Raises ValueError
-    on anything that is not a file tool: cc-deny writes `Tool(path)` rules, and
-    a tool that is not matched against a path has no business in one.
+    Raises ValueError on a name cc-deny will not write a path rule for, rather
+    than substituting one that works -- a rule you did not ask for is as
+    surprising as one that does nothing.
     """
-    tools, notes = [], []
-    for raw in names:
+    tools = []
+    for raw in value.split(","):
         name = raw.strip()
         if not name:
             continue
-        if name not in TOOLS and name not in ALIASES:
+        if name not in TOOLS:
             raise ValueError(name)
-        tool = ALIASES.get(name, name)
-        if tool != name:
-            notes.append(f"{name}(path) is never matched - writing {tool} instead")
-        if tool not in tools:
-            tools.append(tool)
-    return tools, notes
+        if name not in tools:
+            tools.append(name)
+    return tools
 
 
 def managed_path():
@@ -230,8 +220,8 @@ def main(argv=None):
         inert = 0
         for rule in deny:
             m = re.fullmatch(r"(\w+)\((.*)\)", rule.strip())
-            if m and m.group(1) in ALIASES and m.group(2) != "*":
-                print(f"  {rule}  <- never matched, use {ALIASES[m.group(1)]}")
+            if m and m.group(1) in NEVER_MATCHED and m.group(2) != "*":
+                print(f"  {rule}  <- never matched, see --help")
                 inert += 1
             else:
                 print("  " + rule)
@@ -256,16 +246,14 @@ def main(argv=None):
         deny[:] = [r for r in deny if r not in changed]
     else:
         try:
-            tools, notes = resolve_tools(args.tools.split(","))
+            tools = parse_tools(args.tools)
         except ValueError as e:
             ap.error(
-                f"--tools does not take {e}. Valid names: "
-                + ", ".join(TOOLS + list(ALIASES))
+                f"--tools takes {' and '.join(TOOLS)}, not {e}. Claude Code "
+                f"never matches {', '.join(NEVER_MATCHED)} against a path."
             )
         if not tools:
             ap.error("--tools needs at least one tool name")
-        for note in notes:
-            print(f"cc-deny: {note}", file=sys.stderr)
         wanted = [r for t in targets for r in rules_for(t, tools)]
         changed = [r for r in wanted if r not in deny]
         deny.extend(changed)

@@ -106,12 +106,11 @@ cc-deny --tools Read ~/archive   # unreadable, unsearchable, unwritable
 cc-deny --tools Edit ~/vendor    # readable, but nothing can change it
 ```
 
-`Read` and `Edit` are the only tool names Claude Code matches against a path.
-`Write`, `MultiEdit`, `NotebookEdit`, `Glob` and `Grep` are accepted and then
-never matched, so `--tools` takes those names and writes whichever of the two
-does match, saying so when it does. Any other name is an error. `--list` marks
-inert rules left by a version before 1.3.0; `--remove` and re-add replaces
-them.
+These two are the whole list. `Write`, `MultiEdit`, `NotebookEdit`, `Glob` and
+`Grep` take a path in a deny rule and are then never matched against it, so
+`--tools` rejects them rather than writing a rule that does nothing — as it
+rejects any other name. `--list` flags such rules if a version before 1.3.0
+left any behind; `--remove` and re-add replaces them.
 
 Blocking a tool everywhere rather than under a path — no `Grep` at all — is a
 bare tool name, which cc-deny does not write. Add `"Grep"` to
