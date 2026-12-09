@@ -1,7 +1,7 @@
 # cc-deny
 
-A privacy tool designed to block Claude Code from reading or touching a folder or file, from one
-command.
+A privacy tool designed to block Claude Code from reading or touching a folder
+or file, from one command.
 
 > **Not an official Anthropic product.** This is an independent, community
 > tool. It is not affiliated with, endorsed by, or sponsored by Anthropic.
@@ -16,8 +16,6 @@ cc-deny --remove ~/secrets   # lift it again
 Python 3.8+, no dependencies. Linux, macOS and Windows.
 
 ## Install
-
-Python 3.8 or newer is the only requirement.
 
 **Linux / macOS**
 
@@ -35,110 +33,62 @@ cd cc-deny
 .\scripts\install.ps1
 ```
 
-If PowerShell blocks the script, allow it for your user only with
-`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
-
-### What the installer does, and does not, touch
-
-It writes a small launcher onto your `PATH` that runs the source tree:
-
-| | Launcher | Default location |
-| --- | --- | --- |
-| Linux / macOS | shell script `cc-deny` | `~/.local/bin` |
-| Windows | shim `cc-deny.cmd` | `%LOCALAPPDATA%\Programs\cc-deny` |
-
-**No virtualenv by default, and nothing is installed.** cc-deny imports only
-the standard library, so there are no packages to fetch and nothing for a
-virtualenv to isolate — the launcher just puts `src/` on `PYTHONPATH` and runs
-`python -m cc_deny`. No `pip`, no `sudo`, no global or user-level
-`site-packages`, and system Python is never written to, so it works on
-distributions that set `EXTERNALLY-MANAGED` (PEP 668).
-
-The launcher references this checkout, so keep the folder where it is. If you
-would rather the install not depend on the source tree at all, use `pipx`,
-which manages its own isolated venv:
-
-```bash
-pipx install .
-```
-
-Options:
+This puts a `cc-deny` launcher in `~/.local/bin`, or `cc-deny.cmd` in
+`%LOCALAPPDATA%\Programs\cc-deny` on Windows, and tells you if that directory
+is not on your `PATH`. Nothing else is installed — no virtualenv, no `pip`, no
+`sudo`. The launcher points at this checkout, so keep the folder where it is.
 
 | Flag | Effect |
 | --- | --- |
-| `--venv` / `-Venv` | build a virtualenv in the repo root and `pip install` into it |
 | `--bin DIR` / `-BinDir DIR` | put the launcher somewhere else |
+| `--venv` / `-Venv` | build a virtualenv and `pip install` into it instead |
 
-`--venv` exists if you want pip metadata, a proper console script, or expect
-the project to take a dependency later; it is roughly 16 MB and buys nothing
-else today. `scripts/install.sh --venv` falls back to the plain launcher if
-`python3 -m venv` fails, and refuses to run as root either way.
-
-You can also skip the installers and run the module straight from the source
-tree:
-
-```bash
-PYTHONPATH=src python3 -m cc_deny --list
-```
-
-Or install it into a venv you already manage:
-
-```bash
-python3 -m venv .venv
-. .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install .
-```
-
-`requirements.txt` exists for the conventional workflow, and is empty on
-purpose — there are no third-party dependencies to install.
-
-### Uninstall
+To uninstall:
 
 ```bash
 ./scripts/uninstall.sh         # Windows: .\scripts\uninstall.ps1
 ```
 
-Removes the launcher, and the venv too if you built one with `--venv` (pass
-`--keep-venv` / `-KeepVenv` to leave it). **Your deny rules stay in place** — uninstalling the command
-should not silently unblock anything. Clear them first with
-`cc-deny --remove <path>` if that is what you want. It refuses to delete a
-launcher that does not point back at this checkout, and tells you if another
-copy is still on your `PATH`.
+**Your deny rules stay in place** — uninstalling the command does not unblock
+anything. Clear them first with `cc-deny --remove <path>` if that is what you
+want.
 
-## Project layout
-
-```
-.
-|-- pyproject.toml          packaging; declares the cc-deny console script
-|-- requirements.txt        empty on purpose -- no third-party dependencies
-|-- src/
-|   `-- cc_deny/
-|       |-- __init__.py     exports main(), holds __version__
-|       |-- __main__.py     so `python -m cc_deny` works
-|       `-- cli.py          all of the logic
-|-- scripts/
-|   |-- install.sh          Linux / macOS
-|   |-- uninstall.sh
-|   |-- install.ps1         Windows
-|   `-- uninstall.ps1
-`-- tests/
-    `-- test_cli.py
-```
-
-A `src/` layout means the installed package is what gets imported during
-tests, not whatever happens to sit in the working directory. The version in
-`src/cc_deny/__init__.py` is the single source of truth -- `pyproject.toml`
-reads it via `dynamic = ["version"]`.
-
-### Tests
-
-No test dependencies; the suite is stdlib `unittest`.
+## Usage
 
 ```bash
-python3 -m unittest discover -s tests
+cc-deny ~/secrets           # a folder, and everything under it
+cc-deny ~/.ssh/id_rsa       # one specific file
+cc-deny ~/.ssh ~/.aws       # several at once
+cc-deny ~/certs/*.pem       # your shell expands this to each matching file
+cc-deny '*.key'             # quoted, so the pattern itself becomes the rule
 ```
 
-`pytest` also works if you have it.
+Paths can be absolute, relative to where you are, or a bare filename. A quoted
+glob is resolved against the current directory, so `'*.key'` run in
+`~/myproject` blocks `~/myproject/*.key` — that is how you block by extension.
+
+| Option | Effect |
+| --- | --- |
+| `-l`, `--list` | list the current deny rules |
+| `-r`, `--remove` | lift the rules for the given paths |
+| `-n`, `--dry-run` | print the rules, write nothing |
+| `--project` | use `./.claude/settings.json` instead of `~/.claude/settings.json` |
+| `--settings FILE` | use a specific settings file |
+| `--tools LIST` | comma-separated tools to deny, e.g. `--tools Read,Grep` for a read-only block |
+| `-h`, `--help` | usage and examples |
+
+### Scope
+
+| Invocation | File | Applies to |
+| --- | --- | --- |
+| `cc-deny <path>` | `~/.claude/settings.json` | every project, machine-wide |
+| `cc-deny --project <path>` | `./.claude/settings.json` | that project, committed for the team |
+| `cc-deny --settings FILE <path>` | whatever you name | — |
+
+`--project` is literally `./.claude/settings.json` with no upward search, so
+run it from the repo root. For the private, gitignored project file use
+`--settings .claude/settings.local.json`. Deny rules from every layer Claude
+Code loads apply together — they do not override one another.
 
 ## How it works
 
@@ -164,81 +114,25 @@ path itself, and for everything under it when the path can have contents:
 ```
 
 Paths under your home directory are written as `~/…`, anything else as
-`//absolute/path`. Both forms are anchored; a bare relative pattern would
-resolve against the settings file's own directory instead, which is rarely
-what you want.
+`//absolute/path`. A folder gets two rules per tool; a file that already exists
+gets one, since a `/**` rule can never match a regular file.
 
-On Windows the home-relative form is identical, and the settings file is
-`%USERPROFILE%\.claude\settings.json`. A path outside your home directory
-carries its drive letter, as `//C:/path/to/thing`. That round-trips correctly
-through this tool, but whether Claude Code on Windows matches that exact
-spelling is unconfirmed. If you block something off your home drive there,
-check it took effect with `/permissions` before relying on it.
+On Windows the settings file is `%USERPROFILE%\.claude\settings.json` and the
+home-relative form is identical. A path on another drive renders as
+`//C:/path/to/thing`, which round-trips correctly here, though whether Claude
+Code on Windows matches that exact spelling is unconfirmed — check with
+`/permissions` before relying on it.
 
-## Usage
+## Notes
 
-Arguments can be absolute, relative to where you are, or a bare filename, and
-you can pass several at once:
-
-```bash
-cc-deny ~/.ssh ~/.aws
-cd ~/myproject && cc-deny .env config/creds.yaml
-```
-
-### Folders, files and patterns
-
-All three work:
-
-```bash
-cc-deny ~/secrets           # a folder, and everything under it
-cc-deny ~/.ssh/id_rsa       # one specific file
-cc-deny ~/certs/*.pem       # your shell expands this to each matching file
-cc-deny '*.key'             # quoted, so the pattern itself becomes the rule
-```
-
-For a folder you get two rules per tool — the folder and `folder/**`. For a
-file that already exists you get one, since a `/**` rule can never match a
-regular file. A quoted glob is passed through as a pattern, which is how you
-block by extension; it is resolved against the current directory, so
-`'*.key'` becomes `~/myproject/*.key`.
-
-### Scope: user or project
-
-| Invocation | File | Applies to |
-| --- | --- | --- |
-| `cc-deny <path>` | `~/.claude/settings.json` | every project, machine-wide |
-| `cc-deny --project <path>` | `./.claude/settings.json` | that project, committed for the team |
-| `cc-deny --settings FILE <path>` | whatever you name | — |
-
-`--project` is literally `./.claude/settings.json` with no upward search, so
-run it from the repo root. For the private, gitignored project file use
-`--settings .claude/settings.local.json`.
-
-Deny rules from every layer Claude Code loads apply together — they do not
-override one another, so a user rule and a project rule both take effect.
-
-### All options
-
-`cc-deny --help` prints this with examples.
-
-| Option | Effect |
-| --- | --- |
-| `-h`, `--help` | usage and examples |
-| `-l`, `--list` | list the current deny rules |
-| `-r`, `--remove` | lift the rules for the given paths |
-| `-n`, `--dry-run` | print the rules, write nothing |
-| `--project` | use `./.claude/settings.json` instead of `~/.claude/settings.json` |
-| `--settings FILE` | use a specific settings file |
-| `--tools LIST` | comma-separated tools to deny, e.g. `--tools Read,Grep` for a read-only block |
-
-## Behaviour worth knowing
-
-- **Restart required.** Claude Code loads settings at startup.
+- **Restart Claude Code** for a change to take effect; settings load at startup.
 - **Invalid JSON is refused.** Claude Code silently ignores a settings file it
-  cannot parse, so writing a rule into a broken file would give you a false
-  sense of safety. The tool stops and tells you where the problem is.
+  cannot parse, so writing a rule into a broken one would give you a false
+  sense of safety.
 - **A `.bak` copy** of the settings file is kept next to it on every write.
 - **Rules are never duplicated**, and your other settings keys are preserved.
+- **Rules for tools cc-deny does not manage** — `Bash(rm:*)` and the like —
+  are left alone.
 - **It refuses your home directory and the filesystem root**, on any platform.
 - **Symlinks are resolved**, so blocking a link blocks its target.
 
@@ -249,6 +143,23 @@ not on paths, so `cat ~/secrets/key` is not covered by `Read(~/secrets/**)`.
 If you need that closed too, add a `Bash` deny rule or a `PreToolUse` hook.
 Truly sensitive material is better kept outside any directory a Claude session
 is ever pointed at.
+
+## Development
+
+```
+src/cc_deny/cli.py          all of the logic
+src/cc_deny/__init__.py     exports main(), holds __version__
+src/cc_deny/__main__.py     so `python -m cc_deny` works
+scripts/                    install and uninstall, sh and ps1
+tests/test_cli.py
+```
+
+Run from the source tree without installing, and run the tests:
+
+```bash
+PYTHONPATH=src python3 -m cc_deny --list
+python3 -m unittest discover -s tests
+```
 
 ## License
 
