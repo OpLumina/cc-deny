@@ -77,6 +77,34 @@ glob is resolved against the current directory, so `'*.key'` run in
 | `--tools LIST` | comma-separated tools to deny, e.g. `--tools Read,Grep` for a read-only block |
 | `-h`, `--help` | usage and examples |
 
+### Tools
+
+All seven file tools are denied by default. `--tools` narrows that to a
+comma-separated subset:
+
+| Tool | What denying it blocks |
+| --- | --- |
+| `Read` | reading the contents of a file — text, images, PDFs, notebooks |
+| `Edit` | changing text in an existing file |
+| `Write` | creating a file, or overwriting one wholesale |
+| `MultiEdit` | several edits to one file in a single call |
+| `NotebookEdit` | editing cells in a Jupyter `.ipynb` file |
+| `Glob` | finding files by name pattern, so the paths never appear in results |
+| `Grep` | searching inside files for matching content |
+
+`Glob` and `Grep` are worth keeping in the set even when you only care about
+contents: without them a search can still confirm a path exists and list the
+filenames under it.
+
+```bash
+cc-deny --tools Read,Grep,Glob ~/archive   # readable? no. writable? yes.
+cc-deny --tools Write,Edit ~/vendor        # editable? no. readable? yes.
+```
+
+`--tools` passes names through, so you can name a tool outside the default
+seven — but `Bash` will not do what you expect, for the reason in
+[Limitation: Bash](#limitation-bash).
+
 ### Scope
 
 | Invocation | File | Applies to |
