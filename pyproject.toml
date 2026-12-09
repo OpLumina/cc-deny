@@ -2,6 +2,10 @@
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
+# cc-deny is not published to PyPI. This file is still what makes
+#   pipx install git+https://github.com/OpLumina/cc-deny.git
+# work, and what `pip install .` and scripts/install.sh --venv rely on, so it
+# earns its keep without the project ever being released as a package.
 [project]
 name = "cc-deny"
 description = "Block Claude Code from reading or touching a path"

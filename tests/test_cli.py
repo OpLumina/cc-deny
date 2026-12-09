@@ -58,6 +58,80 @@ class RulesForTests(unittest.TestCase):
             self.assertEqual(len(cli.rules_for(Path(d), ["Read", "Edit", "Grep"])), 6)
 
 
+class ResolveToolsTests(unittest.TestCase):
+    def test_default_is_the_two_path_matched_tools(self):
+        self.assertEqual(cli.TOOLS, ["Read", "Edit"])
+
+    def test_write_family_becomes_edit(self):
+        for name in ("Write", "MultiEdit", "NotebookEdit"):
+            tools, notes = cli.resolve_tools([name])
+            self.assertEqual(tools, ["Edit"])
+            self.assertEqual(len(notes), 1)
+
+    def test_search_tools_become_read(self):
+        for name in ("Glob", "Grep"):
+            tools, notes = cli.resolve_tools([name])
+            self.assertEqual(tools, ["Read"])
+            self.assertEqual(len(notes), 1)
+
+    def test_read_and_edit_pass_through_without_a_note(self):
+        tools, notes = cli.resolve_tools(["Read", "Edit"])
+        self.assertEqual(tools, ["Read", "Edit"])
+        self.assertEqual(notes, [])
+
+    def test_aliases_collapse_without_duplicating(self):
+        tools, _ = cli.resolve_tools(["Read", "Grep", "Glob", "Write", "Edit"])
+        self.assertEqual(tools, ["Read", "Edit"])
+
+    def test_unknown_tool_passes_through(self):
+        # --tools is documented as passing names through; Bash is the example.
+        tools, notes = cli.resolve_tools(["Bash"])
+        self.assertEqual(tools, ["Bash"])
+        self.assertEqual(notes, [])
+
+    def test_blank_entries_are_dropped(self):
+        tools, _ = cli.resolve_tools(["Read", " ", ""])
+        self.assertEqual(tools, ["Read"])
+
+
+class ManagedSettingsTests(unittest.TestCase):
+    def test_managed_paths_are_recognised(self):
+        for path in (
+            "/etc/claude-code/managed-settings.json",
+            "/Library/Application Support/ClaudeCode/managed-settings.json",
+        ):
+            self.assertTrue(cli.is_managed(Path(path)), path)
+
+    def test_an_ordinary_settings_file_is_not_managed(self):
+        self.assertFalse(cli.is_managed(cli.HOME / ".claude" / "settings.json"))
+
+    def test_managed_path_is_recognised_as_managed(self):
+        self.assertTrue(cli.is_managed(cli.managed_path()))
+
+    def test_cli_needs_the_flag_to_touch_the_managed_file(self):
+        # Writing machine-wide policy is allowed, but only on purpose.
+        for argv in (["/tmp/x"], ["--remove", "/tmp/x"]):
+            with self.assertRaises(SystemExit) as caught:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    cli.main(
+                        ["--settings", "/etc/claude-code/managed-settings.json", *argv]
+                    )
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_the_flag_selects_the_managed_file(self):
+        # --dry-run so the test never needs root and writes nothing.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(["--managed", "--dry-run", "/tmp/x"])
+        self.assertIn("Read(//tmp/x)", out.getvalue())
+
+    def test_unwritable_settings_file_exits_cleanly(self):
+        with self.assertRaises(SystemExit) as caught:
+            with contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["--settings", "/proc/cc-deny-nope.json", "/tmp/x"])
+        self.assertNotEqual(caught.exception.code, 0)
+
+
 class SettingsFileTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -112,6 +186,69 @@ class SettingsFileTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 self.run_cli(path)
             self.assertEqual(caught.exception.code, 2)
+
+    def test_default_writes_only_read_and_edit_rules(self):
+        self.run_cli("/tmp/blocked")
+        self.assertEqual(
+            self.deny(),
+            [
+                "Read(//tmp/blocked)",
+                "Read(//tmp/blocked/**)",
+                "Edit(//tmp/blocked)",
+                "Edit(//tmp/blocked/**)",
+            ],
+        )
+
+    def test_legacy_tool_names_write_matching_rules(self):
+        self.run_cli("/tmp/blocked", "--tools", "Glob,Grep")
+        self.assertEqual(self.deny(), ["Read(//tmp/blocked)", "Read(//tmp/blocked/**)"])
+
+    def test_remove_strips_rules_an_older_version_wrote(self):
+        self.settings.write_text(
+            json.dumps(
+                {
+                    "permissions": {
+                        "deny": [
+                            "Glob(//tmp/blocked/**)",
+                            "Grep(//tmp/blocked)",
+                            "Bash(rm:*)",
+                        ]
+                    }
+                }
+            )
+        )
+        self.run_cli("--remove", "/tmp/blocked")
+        self.assertEqual(self.deny(), ["Bash(rm:*)"])
+
+    def test_list_flags_inert_rules_and_leaves_others_alone(self):
+        self.settings.write_text(
+            json.dumps(
+                {
+                    "permissions": {
+                        "deny": [
+                            "Read(//tmp/blocked)",
+                            "Glob(//tmp/blocked/**)",
+                            "Bash(rm:*)",
+                            "Glob",
+                        ]
+                    }
+                }
+            )
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(["--settings", str(self.settings), "--list"])
+        text = out.getvalue()
+        self.assertIn("Glob(//tmp/blocked/**)  <- never matched, use Read", text)
+        # A bare tool name does match every call, and a Bash rule is not ours.
+        self.assertNotIn("Bash(rm:*)  <-", text)
+        self.assertNotIn("  Glob  <-", text)
+        self.assertIn("1 rule(s) marked above", text)
+
+    def test_empty_tools_is_an_error(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.run_cli("/tmp/blocked", "--tools", "")
+        self.assertEqual(caught.exception.code, 2)
 
     def test_requires_a_path(self):
         with self.assertRaises(SystemExit) as caught:

@@ -2,19 +2,92 @@
 """Command-line interface for cc-deny.
 
 Appends Tool(path) rules to permissions.deny in a Claude Code settings file.
-A deny rule beats every allow rule and permission mode. Restart Claude Code
-for a change to take effect.
+A deny rule beats every allow rule and permission mode, bypassPermissions
+included. Claude Code watches its settings files, so a deny rule applies to a
+running session as soon as it is written.
 """
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
 from pathlib import Path
 
-TOOLS = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"]
+# Claude Code matches only Read(path) and Edit(path) against file paths. It
+# accepts a path-scoped rule for the other file tools and then never matches a
+# read, search or edit against it, so a `Glob(~/secrets/**)` rule shows up in
+# --list looking like protection and provides none. Everything maps onto this
+# pair:
+#
+#   Read   reading a file, and with it Edit and Write on the same path
+#   Edit   every tool that changes a file, NotebookEdit included
+#
+# Read does not cover NotebookEdit, which is why a full block needs both.
+TOOLS = ["Read", "Edit"]
+
+# Names people reach for, and the ones older versions of cc-deny wrote. Each
+# resolves to the rule that actually matches the path.
+ALIASES = {
+    "Write": "Edit",
+    "MultiEdit": "Edit",
+    "NotebookEdit": "Edit",
+    "Glob": "Read",
+    "Grep": "Read",
+}
+
+# Claude Code's enterprise policy layer: machine-wide, and a deny here cannot
+# be overridden by a user-level allow. Administering it is a legitimate use of
+# cc-deny -- `--managed` is how you say that is what you meant, so that nothing
+# lands in a machine-wide policy file by accident or on a stray --settings.
+MANAGED_SETTINGS = (
+    "/library/application support/claudecode/managed-settings.json",
+    "/etc/claude-code/managed-settings.json",
+    "c:/programdata/claudecode/managed-settings.json",
+)
+
 HOME = Path.home()
+
+
+def resolve_tools(names):
+    """Map requested tool names onto the ones matched against paths.
+
+    Returns `(tools, notes)`. A name outside ALIASES passes through untouched,
+    so `--tools` can still reach a tool cc-deny knows nothing about. `notes`
+    records every rewrite, so the caller can say what it wrote instead of
+    quietly substituting something else.
+    """
+    tools, notes = [], []
+    for raw in names:
+        name = raw.strip()
+        if not name:
+            continue
+        tool = ALIASES.get(name, name)
+        if tool != name:
+            notes.append(f"{name}(path) is never matched - writing {tool} instead")
+        if tool not in tools:
+            tools.append(tool)
+    return tools, notes
+
+
+def managed_path():
+    """Claude Code's managed settings file for this platform."""
+    if sys.platform == "darwin":
+        return Path("/Library/Application Support/ClaudeCode/managed-settings.json")
+    if sys.platform == "win32":
+        base = os.environ.get("PROGRAMDATA") or "C:/ProgramData"
+        return Path(base) / "ClaudeCode" / "managed-settings.json"
+    return Path("/etc/claude-code/managed-settings.json")
+
+
+def is_managed(settings):
+    """True if `settings` is a managed settings file on any platform."""
+    try:
+        resolved = settings.resolve()
+    except OSError:
+        resolved = settings.absolute()
+    return resolved.as_posix().lower() in MANAGED_SETTINGS
 
 
 def to_pattern(target):
@@ -82,10 +155,15 @@ def load(settings):
 
 
 def save(settings, data):
-    settings.parent.mkdir(parents=True, exist_ok=True)
-    if settings.exists():
-        shutil.copy2(settings, str(settings) + ".bak")
-    settings.write_text(json.dumps(data, indent=2) + "\n")
+    try:
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        if settings.exists():
+            shutil.copy2(settings, str(settings) + ".bak")
+        settings.write_text(json.dumps(data, indent=2) + "\n")
+    except OSError as e:
+        # No permission, a read-only filesystem, a path that cannot hold a
+        # file. The backup is written first, so nothing is half-updated.
+        sys.exit(f"cc-deny: could not write {settings} ({e.strerror}).\nNothing changed.")
 
 
 def main(argv=None):
@@ -97,34 +175,69 @@ def main(argv=None):
         "  cc-deny ~/secrets .env     block paths for every project\n"
         "  cc-deny --list             show what is blocked\n"
         "  cc-deny --remove ~/secrets unblock\n"
-        "  cc-deny --tools Read ~/x   block reads only\n",
+        "  cc-deny --tools Edit ~/x   block changes, still readable\n",
     )
     ap.add_argument("paths", nargs="*", metavar="PATH")
     ap.add_argument("-l", "--list", action="store_true", help="list current deny rules")
     ap.add_argument("-r", "--remove", action="store_true", help="lift the rules for PATH")
     ap.add_argument("-n", "--dry-run", action="store_true", help="print, write nothing")
     ap.add_argument("--project", action="store_true", help="use ./.claude/settings.json")
+    ap.add_argument(
+        "--managed",
+        action="store_true",
+        help="use the machine-wide managed policy file (needs admin rights)",
+    )
     ap.add_argument("--settings", metavar="FILE", help="use this settings file")
     ap.add_argument(
         "--tools",
         default=",".join(TOOLS),
         metavar="LIST",
-        help="comma-separated tools to deny (default: all file tools)",
+        help="comma-separated tools to deny (default: Read,Edit)",
     )
     args = ap.parse_args(argv)
 
     if args.settings:
         settings = Path(args.settings).expanduser()
+    elif args.managed:
+        settings = managed_path()
     elif args.project:
         settings = Path(".claude/settings.json")
     else:
         settings = HOME / ".claude" / "settings.json"
 
+    # Administering the machine-wide policy file is a fair use of cc-deny, but
+    # not one to stumble into: a deny there binds every user, and --remove
+    # would lift a rule somebody else is relying on.
+    if is_managed(settings) and not args.managed:
+        ap.error(
+            f"{settings} is Claude Code's managed policy file, which applies to "
+            "every user on this machine. Pass --managed to write it on purpose."
+        )
+
+    if args.managed and not (args.list or args.dry_run):
+        print("managed policy: these rules apply to every user on this machine.")
+
     data = load(settings)
     deny = data.setdefault("permissions", {}).setdefault("deny", [])
 
     if args.list:
-        print("\n".join("  " + r for r in deny) or f"no deny rules in {settings}")
+        if not deny:
+            print(f"no deny rules in {settings}")
+            return
+        inert = 0
+        for rule in deny:
+            m = re.fullmatch(r"(\w+)\((.*)\)", rule.strip())
+            if m and m.group(1) in ALIASES and m.group(2) != "*":
+                print(f"  {rule}  <- never matched, use {ALIASES[m.group(1)]}")
+                inert += 1
+            else:
+                print("  " + rule)
+        if inert:
+            print(
+                f"\n{inert} rule(s) marked above are accepted by Claude Code and "
+                "then never matched\nagainst a path - they protect nothing. Replace "
+                "them with:\n  cc-deny --remove PATH && cc-deny PATH"
+            )
         return
 
     if not args.paths:
@@ -139,7 +252,12 @@ def main(argv=None):
         changed = [r for r in deny if rule_target(r) in targets]
         deny[:] = [r for r in deny if r not in changed]
     else:
-        wanted = [r for t in targets for r in rules_for(t, args.tools.split(","))]
+        tools, notes = resolve_tools(args.tools.split(","))
+        if not tools:
+            ap.error("--tools needs at least one tool name")
+        for note in notes:
+            print(f"cc-deny: {note}", file=sys.stderr)
+        wanted = [r for t in targets for r in rules_for(t, tools)]
         changed = [r for r in wanted if r not in deny]
         deny.extend(changed)
 
@@ -156,7 +274,7 @@ def main(argv=None):
         del data["permissions"]["deny"]
     save(settings, data)
     print(f"\n{len(changed)} rule(s) in {settings}")
-    print("Restart Claude Code for this to take effect.")
+    print("Claude Code reloads its settings, so this applies to running sessions.")
 
 
 if __name__ == "__main__":
