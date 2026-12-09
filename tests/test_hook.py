@@ -115,6 +115,59 @@ class RecursionTests(unittest.TestCase):
         self.assertFalse(hook.recursive(["grep", "-n", "x", "f"]))
 
 
+class BashOnlyRuleTests(unittest.TestCase):
+    """A `Bash(path)` rule: denied to Bash, left open to the file tools."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name).resolve()
+        self.build = self.root / "build"
+        self.build.mkdir()
+        (self.build / "out").write_text("artifact")
+        self.settings = self.root / "settings.json"
+        pattern = "//" + self.build.as_posix().lstrip("/")
+        self.settings.write_text(
+            json.dumps(
+                {"permissions": {"deny": [f"Bash({pattern})", f"Bash({pattern}/**)"]}}
+            )
+        )
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def check(self, command):
+        return hook.check(
+            command, cwd=str(self.root), strict=False, files=[self.settings]
+        )
+
+    def test_a_read_from_bash_is_refused(self):
+        self.assertIsNotNone(self.check("cat build/out"))
+
+    def test_a_write_from_bash_is_refused(self):
+        self.assertIsNotNone(self.check("rm -rf build"))
+        self.assertIsNotNone(self.check("echo x > build/out"))
+
+    def test_a_path_outside_it_is_untouched(self):
+        self.assertIsNone(self.check("cat /etc/hostname"))
+
+    def test_the_reason_does_not_claim_the_file_tools_are_blocked(self):
+        reason = self.check("cat build/out")
+        self.assertIn("Only Bash is denied on it", reason)
+        self.assertNotIn("The file tools are blocked", reason)
+
+    def test_the_rule_loads_as_a_bash_marker(self):
+        rules, _ = hook.load_rules([self.settings])
+        self.assertEqual(list(rules.values()), [{"Bash"}, {"Bash"}])
+
+    def test_a_bash_command_pattern_is_still_not_a_path_rule(self):
+        self.settings.write_text(
+            json.dumps({"permissions": {"deny": ["Bash(rm:*)", "Bash(curl:*)"]}})
+        )
+        rules, _ = hook.load_rules([self.settings])
+        self.assertEqual(rules, {})
+        self.assertIsNone(self.check("rm -rf build"))
+
+
 class CheckTests(unittest.TestCase):
     """The whole decision, over a real directory with real rules."""
 
@@ -241,23 +294,22 @@ class CheckTests(unittest.TestCase):
         for command in (
             "cc-deny --uninstall-all",
             "cc-deny --uninstall",
-            "cc-deny --uninstall-hook",
+            "cc-deny --remove --tools Bash",
             "cc-deny --remove /tmp/x",
             "cc-deny -r /tmp/x",
-            "cc-deny --no-hook /tmp/x",
-            "python3 -m cc_deny --uninstall-hook",
+            "python3 -m cc_deny --remove --tools Bash",
             "sudo cc-deny --uninstall-all",
             "true && cc-deny --uninstall-all",
             "/usr/local/bin/cc-deny --uninstall-all",
             "sh -c 'cc-deny --uninstall-all'",
-            "uv run cc-deny --uninstall-hook",
+            "uv run cc-deny --remove --tools Bash",
         ):
             self.blocked(command)
 
     def test_cc_deny_can_still_be_used_to_add_rules(self):
         self.allowed("cc-deny /tmp/somewhere-else")
         self.allowed("cc-deny --list")
-        self.allowed("cc-deny --install-hook")
+        self.allowed("cc-deny --tools Bash")
 
     def test_merely_mentioning_cc_deny_is_not_disarming(self):
         # `-r` is a disarming flag for cc-deny and an ordinary one for grep.
@@ -357,8 +409,8 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(entry["matcher"], "Bash")
         self.assertIn("--hook", entry["hooks"][0]["command"])
 
-    def test_no_hook_leaves_bash_unchecked(self):
-        self.run_cli("--no-hook", "/tmp/blocked")
+    def test_leaving_bash_out_of_tools_leaves_it_unchecked(self):
+        self.run_cli("--tools", "Read,Edit", "/tmp/blocked")
         self.assertEqual(self.hooks(), [])
 
     def test_installing_twice_does_not_duplicate(self):
@@ -404,19 +456,57 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.hooks(), [{"matcher": "Write", "hooks": [{"type": "command", "command": "mine.sh"}]}])
 
     def test_the_hook_can_be_managed_on_its_own(self):
-        self.run_cli("--install-hook")
+        self.run_cli("--tools", "Bash")
         self.assertEqual(len(self.hooks()), 1)
         self.assertNotIn("deny", self.data().get("permissions", {}))
-        self.run_cli("--uninstall-hook")
+        self.run_cli("--remove", "--tools", "Bash")
         self.assertNotIn("hooks", self.data())
 
+    def test_removing_the_hook_keeps_the_path_rules(self):
+        self.run_cli("/tmp/blocked")
+        self.run_cli("--remove", "--tools", "Bash")
+        self.assertNotIn("hooks", self.data())
+        self.assertEqual(len(self.data()["permissions"]["deny"]), 4)
+
+    def test_strict_without_bash_is_an_error(self):
+        with self.assertRaises(SystemExit):
+            self.run_cli("--strict", "--tools", "Read", "/tmp/blocked")
+
+    def test_bash_with_a_path_writes_a_bash_only_rule(self):
+        self.run_cli("--tools", "Bash", "/tmp/blocked")
+        self.assertEqual(
+            self.data()["permissions"]["deny"],
+            ["Bash(//tmp/blocked)", "Bash(//tmp/blocked/**)"],
+        )
+        self.assertEqual(len(self.hooks()), 1)
+
+    def test_a_file_tool_alongside_bash_writes_no_bash_rule(self):
+        self.run_cli("/tmp/blocked")
+        self.assertNotIn(
+            "Bash", [cli.rule_tool(r) for r in self.data()["permissions"]["deny"]]
+        )
+
+    def test_removing_one_tool_leaves_the_other_rules(self):
+        self.run_cli("/tmp/blocked")
+        self.run_cli("--remove", "--tools", "Edit", "/tmp/blocked")
+        self.assertEqual(
+            self.data()["permissions"]["deny"],
+            ["Read(//tmp/blocked)", "Read(//tmp/blocked/**)"],
+        )
+
     def test_list_says_whether_bash_is_covered(self):
-        self.run_cli("--no-hook", "/tmp/blocked")
+        self.run_cli("--tools", "Read,Edit", "/tmp/blocked")
         self.assertIn("Bash hook: off", self.run_cli("--list"))
-        self.run_cli("--install-hook")
+        self.run_cli("--tools", "Bash")
         self.assertIn("Bash hook: on", self.run_cli("--list"))
-        self.run_cli("--install-hook", "--strict")
+        self.run_cli("--tools", "Bash", "--strict")
         self.assertIn("(strict)", self.run_cli("--list"))
+
+    def test_list_labels_a_bash_only_rule(self):
+        self.run_cli("--tools", "Bash", "/tmp/blocked")
+        self.assertIn("Bash only, enforced by the hook", self.run_cli("--list"))
+        self.run_cli("--remove", "--tools", "Bash")
+        self.assertIn("the hook is off", self.run_cli("--list"))
 
     def test_the_hook_notice_does_not_promise_a_live_reload(self):
         # Rules reach a running session; a hook is snapshotted at startup.
@@ -424,11 +514,21 @@ class InstallTests(unittest.TestCase):
         self.assertIn("/hooks or restart", out)
         self.assertIn("rules apply to running sessions", out)
 
-    def test_no_hook_says_bash_is_still_open(self):
-        self.assertIn("No Bash hook", self.run_cli("--no-hook", "/tmp/blocked"))
+    def test_leaving_bash_out_says_bash_is_still_open(self):
+        out = self.run_cli("--tools", "Read,Edit", "/tmp/blocked")
+        self.assertIn("No Bash hook", out)
+
+    def test_an_already_armed_hook_is_not_reported_as_missing(self):
+        self.run_cli("/tmp/one")
+        self.assertNotIn("No Bash hook", self.run_cli("--tools", "Read", "/tmp/two"))
+
+    def test_a_bash_only_rule_says_the_file_tools_still_work(self):
+        self.assertIn(
+            "Bash only", self.run_cli("--tools", "Bash", "/tmp/blocked")
+        )
 
     def test_dry_run_installs_nothing(self):
-        self.run_cli("--dry-run", "--install-hook")
+        self.run_cli("--dry-run", "--tools", "Bash")
         self.assertFalse(self.settings.exists())
 
 

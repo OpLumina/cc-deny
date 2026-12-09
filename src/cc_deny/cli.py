@@ -28,7 +28,13 @@ from cc_deny import manifest
 #   Edit   every tool that changes a file, NotebookEdit included
 #
 # Read does not cover NotebookEdit, which is why a full block needs both.
-TOOLS = ["Read", "Edit"]
+PATH_TOOLS = ["Read", "Edit"]
+
+# Bash is matched on the command string rather than on a path, so denying it
+# for a path takes a PreToolUse hook instead of a rule Claude Code can use.
+# It is named in --tools alongside the other two: in the list, the hook is
+# installed; left out, it is not.
+TOOLS = PATH_TOOLS + ["Bash"]
 
 # The other file tools. Claude Code accepts a path-scoped rule for each and
 # then never matches it, so cc-deny will not write one -- but older versions
@@ -120,6 +126,15 @@ def rules_for(target, tools):
     return [f"{tool}({p})" for tool in tools for p in patterns]
 
 
+def is_path(pattern):
+    """True for a rule argument that is an anchored path, not a command.
+
+    `Bash(rm:*)` carries a command pattern; `Bash(~/build)` carries a path and
+    is one of ours.
+    """
+    return pattern.startswith("~/") or pattern.startswith("/")
+
+
 def rule_target(rule):
     """The path a rule refers to, or None if it isn't one of ours.
 
@@ -132,9 +147,15 @@ def rule_target(rule):
     if not m:
         return None
     pattern = m.group(1)
-    if not (pattern.startswith("~/") or pattern.startswith("/")):
+    if not is_path(pattern):
         return None
     return from_pattern(pattern)
+
+
+def rule_tool(rule):
+    """The tool a rule names, or None if the rule is not of that shape."""
+    m = re.fullmatch(r"(\w+)\(.*\)", rule.strip())
+    return m.group(1) if m else None
 
 
 def load(settings):
@@ -470,11 +491,14 @@ def main(argv=None):
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="examples:\n"
-        "  cc-deny ~/secrets .env     block paths for every project\n"
-        "  cc-deny --list             show what is blocked\n"
-        "  cc-deny --remove ~/secrets unblock\n"
-        "  cc-deny --tools Edit ~/x   block changes, still readable\n"
-        "  cc-deny --strict ~/secrets refuse Bash it cannot read, too\n",
+        "  cc-deny ~/secrets .env         block paths for every project\n"
+        "  cc-deny --list                 show what is blocked\n"
+        "  cc-deny --remove ~/secrets     unblock\n"
+        "  cc-deny --tools Edit ~/x       block changes, still readable\n"
+        "  cc-deny --tools Read,Edit ~/x  rules only, Bash left unchecked\n"
+        "  cc-deny --tools Bash ~/build   deny Bash there, still readable\n"
+        "  cc-deny --tools Bash           arm the hook for existing rules\n"
+        "  cc-deny --strict ~/secrets     refuse Bash it cannot read, too\n",
     )
     ap.add_argument("paths", nargs="*", metavar="PATH")
     ap.add_argument("-l", "--list", action="store_true", help="list current deny rules")
@@ -489,9 +513,8 @@ def main(argv=None):
     ap.add_argument("--settings", metavar="FILE", help="use this settings file")
     ap.add_argument(
         "--tools",
-        default=",".join(TOOLS),
         metavar="LIST",
-        help="comma-separated tools to deny (default: Read,Edit)",
+        help="comma-separated tools to deny: Read, Edit, Bash (default: all three)",
     )
     ap.add_argument(
         "--hook",
@@ -502,21 +525,6 @@ def main(argv=None):
         "--strict",
         action="store_true",
         help="hook also refuses Bash whose paths it cannot read (eval, base64)",
-    )
-    ap.add_argument(
-        "--no-hook",
-        action="store_true",
-        help="write the path rules only, leaving Bash unchecked",
-    )
-    ap.add_argument(
-        "--install-hook",
-        action="store_true",
-        help="install the Bash hook without adding a path rule",
-    )
-    ap.add_argument(
-        "--uninstall-hook",
-        action="store_true",
-        help="remove the Bash hook, keeping every path rule",
     )
     ap.add_argument(
         "--changes", action="store_true", help="print the log of settings changes"
@@ -603,6 +611,29 @@ def main(argv=None):
     if args.managed and not (args.list or args.dry_run):
         print("managed policy: these rules apply to every user on this machine.")
 
+    # Default to all three: a path is denied for the file tools and for Bash
+    # unless --tools says otherwise. Whether it was named explicitly matters
+    # to --remove, which otherwise clears a target's rules whatever tool they
+    # name -- including the inert ones older versions wrote.
+    tools_given = args.tools is not None
+    try:
+        tools = parse_tools(args.tools) if tools_given else list(TOOLS)
+    except ValueError as e:
+        ap.error(
+            f"--tools takes {', '.join(TOOLS)}, not {e}. Claude Code never "
+            f"matches {', '.join(NEVER_MATCHED)} against a path."
+        )
+    if not tools:
+        ap.error("--tools needs at least one tool name")
+    path_tools = [t for t in tools if t in PATH_TOOLS]
+    bash = "Bash" in tools
+    # Which tools get a rule written for the path. Bash beside a file tool
+    # needs none -- the hook enforces the Read and Edit rules, so a Bash rule
+    # would say nothing new. Bash on its own is the one case that needs it.
+    rule_tools = path_tools or (["Bash"] if bash else [])
+    if args.strict and not bash:
+        ap.error("--strict configures the Bash hook, so --tools must include Bash")
+
     data = load(settings)
     deny = data.setdefault("permissions", {}).setdefault("deny", [])
 
@@ -610,11 +641,20 @@ def main(argv=None):
         if not deny:
             print(f"no deny rules in {settings}")
         inert = 0
+        # A Bash rule has effect only through the hook, so say which it is.
+        armed = bool(hook_installed(data))
+        bash_label = (
+            "Bash only, enforced by the hook"
+            if armed
+            else "Bash only, and the hook is off - this does nothing"
+        )
         for rule in deny:
             m = re.fullmatch(r"(\w+)\((.*)\)", rule.strip())
             if m and m.group(1) in NEVER_MATCHED and m.group(2) != "*":
                 print(f"  {rule}  <- never matched by Claude Code, remove it")
                 inert += 1
+            elif m and m.group(1) == "Bash" and is_path(m.group(2)):
+                print(f"  {rule}  <- {bash_label}")
             else:
                 print("  " + rule)
         if inert:
@@ -633,20 +673,21 @@ def main(argv=None):
         elif deny:
             print(
                 "\nBash hook: off - `cat` and friends are not checked against the "
-                "rules above.\nTurn it on with: cc-deny --install-hook"
+                "rules above.\nTurn it on with: cc-deny --tools Bash"
             )
         return
 
-    if args.install_hook or args.uninstall_hook:
-        if args.install_hook and args.uninstall_hook:
-            ap.error("--install-hook and --uninstall-hook are opposites")
+    # `--tools Bash` with no PATH is the hook on its own: it arms the rules
+    # already in the file, and with --remove it comes out while every rule
+    # stays. With a PATH it writes a Bash-only rule instead, below.
+    if bash and not path_tools and not args.paths:
         added, dropped = None, []
-        if args.install_hook:
-            added = install_hook(data, args.strict)
-            lines = [f"+ hook: {added}"] if added else []
-        else:
+        if args.remove:
             dropped = uninstall_hook(data)
             lines = [f"- hook: {c}" for c in dropped]
+        else:
+            added = install_hook(data, args.strict)
+            lines = [f"+ hook: {added}"] if added else []
         if not lines:
             print(f"no changes to {settings}")
             return
@@ -659,10 +700,15 @@ def main(argv=None):
             settings,
             hook_added=added,
             hook_removed=dropped[0] if dropped else None,
-            action="install-hook" if args.install_hook else "uninstall-hook",
+            action="uninstall-hook" if args.remove else "install-hook",
         )
         print(f"\n{settings} updated")
         print(HOOK_RESTART)
+        if args.remove and any(rule_tool(r) == "Bash" for r in deny):
+            print(
+                "Bash-only rules are left in the file. Nothing enforces them "
+                "without the hook."
+            )
         return
 
     if not args.paths:
@@ -675,7 +721,12 @@ def main(argv=None):
 
     hook_change, hook_added, hook_dropped = None, None, None
     if args.remove:
-        changed = [r for r in deny if rule_target(r) in targets]
+        changed = [
+            r
+            for r in deny
+            if rule_target(r) in targets
+            and (not tools_given or rule_tool(r) in rule_tools)
+        ]
         deny[:] = [r for r in deny if r not in changed]
         # The hook exists to serve the path rules. With the last one gone it
         # would only cost a subprocess per Bash command, so it goes too.
@@ -684,19 +735,10 @@ def main(argv=None):
             hook_dropped = removed[0] if removed else None
             hook_change = f"- hook: {hook_dropped}" if removed else None
     else:
-        try:
-            tools = parse_tools(args.tools)
-        except ValueError as e:
-            ap.error(
-                f"--tools takes {' and '.join(TOOLS)}, not {e}. Claude Code "
-                f"never matches {', '.join(NEVER_MATCHED)} against a path."
-            )
-        if not tools:
-            ap.error("--tools needs at least one tool name")
-        wanted = [r for t in targets for r in rules_for(t, tools)]
+        wanted = [r for t in targets for r in rules_for(t, rule_tools)]
         changed = [r for r in wanted if r not in deny]
         deny.extend(changed)
-        if not args.no_hook:
+        if bash:
             hook_added = install_hook(data, args.strict)
             hook_change = f"+ hook: {hook_added}" if hook_added else None
 
@@ -723,14 +765,20 @@ def main(argv=None):
     print(f"\n{len(changed)} rule(s) in {settings}")
     if changed:
         print("Claude Code reloads its settings, so the rules apply to running sessions.")
-    if args.no_hook and not args.remove:
+    if not bash and not args.remove and not hook_installed(data):
         print(
             "No Bash hook: `cat` on a denied path still works. "
-            "Add it with cc-deny --install-hook."
+            "Add it with cc-deny --tools Bash."
         )
-    if hook_change:
-        if not args.remove:
+    if changed and not args.remove and bash:
+        if path_tools:
             print("Bash is checked against them too: `cat` on a denied path is refused.")
+        else:
+            print(
+                "Bash only: Claude can still read and edit the path with its "
+                "file tools."
+            )
+    if hook_change:
         print(HOOK_RESTART)
 
 

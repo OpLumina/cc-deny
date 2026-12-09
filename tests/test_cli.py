@@ -67,12 +67,19 @@ class RulesForTests(unittest.TestCase):
 
     def test_one_rule_pair_per_tool(self):
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(len(cli.rules_for(Path(d), ["Read", "Edit", "Grep"])), 6)
+            self.assertEqual(len(cli.rules_for(Path(d), ["Read", "Edit"])), 4)
+
+    def test_bash_gets_a_rule_pair_of_its_own(self):
+        with tempfile.TemporaryDirectory() as d:
+            rules = cli.rules_for(Path(d), ["Bash"])
+            self.assertEqual(len(rules), 2)
+            self.assertTrue(all(r.startswith("Bash(") for r in rules))
 
 
 class ParseToolsTests(unittest.TestCase):
-    def test_default_is_the_two_path_matched_tools(self):
-        self.assertEqual(cli.TOOLS, ["Read", "Edit"])
+    def test_the_tools_are_the_two_path_rules_plus_bash(self):
+        self.assertEqual(cli.PATH_TOOLS, ["Read", "Edit"])
+        self.assertEqual(cli.TOOLS, ["Read", "Edit", "Bash"])
 
     def test_both_tools_in_order(self):
         self.assertEqual(cli.parse_tools("Read,Edit"), ["Read", "Edit"])
@@ -89,10 +96,21 @@ class ParseToolsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cli.parse_tools(name)
 
-    def test_a_tool_that_is_not_a_file_tool_is_rejected(self):
-        for name in ("Bash", "WebFetch", "Reed", "read"):
+    def test_bash_is_accepted(self):
+        self.assertEqual(cli.parse_tools("Read,Edit,Bash"), ["Read", "Edit", "Bash"])
+        self.assertEqual(cli.parse_tools("Bash"), ["Bash"])
+
+    def test_a_tool_cc_deny_does_not_manage_is_rejected(self):
+        for name in ("WebFetch", "Reed", "read", "bash"):
             with self.assertRaises(ValueError):
                 cli.parse_tools(name)
+
+    def test_a_path_argument_is_told_from_a_command_pattern(self):
+        self.assertTrue(cli.is_path("~/x"))
+        self.assertTrue(cli.is_path("//tmp/x"))
+        self.assertTrue(cli.is_path("/tmp/x"))
+        self.assertFalse(cli.is_path("rm:*"))
+        self.assertFalse(cli.is_path("*"))
 
 
 class ManagedSettingsTests(unittest.TestCase):
@@ -244,7 +262,7 @@ class SettingsFileTests(unittest.TestCase):
         self.assertIn("1 rule(s) marked above", text)
 
     def test_unknown_tool_exits_with_usage(self):
-        for name in ("Bash", "Grep"):
+        for name in ("WebFetch", "Grep"):
             with self.assertRaises(SystemExit) as caught:
                 self.run_cli("/tmp/blocked", "--tools", name)
             self.assertEqual(caught.exception.code, 2)

@@ -1,16 +1,17 @@
 # cc-deny
 
-A privacy tool designed to block Claude Code from reading or touching a folder
-or file, from one command — the file tools and `Bash` alike.
+Writes `permissions.deny` rules into a Claude Code settings file so Claude Code
+cannot read or change the paths you name, and installs a `PreToolUse` hook that
+applies the same rules to `Bash`.
 
 > **Not an official Anthropic product.** This is an independent, community
 > tool. It is not affiliated with, endorsed by, or sponsored by Anthropic.
 > Claude and Claude Code are trademarks of Anthropic, PBC.
 
 ```bash
-cc-deny ~/secrets            # Claude can no longer read or write anything under it
-cc-deny --list               # show what is blocked
-cc-deny --remove ~/secrets   # lift it again
+cc-deny ~/secrets            # deny Read, Edit and Bash for that path
+cc-deny --list               # show the current rules
+cc-deny --remove ~/secrets   # lift them
 ```
 
 Python 3.8+, no dependencies. Linux, macOS and Windows.
@@ -44,9 +45,9 @@ cd cc-deny
 ```
 
 This puts a `cc-deny` launcher in `~/.local/bin`, or `cc-deny.cmd` in
-`%LOCALAPPDATA%\Programs\cc-deny` on Windows, and tells you if that directory
-is not on your `PATH`. Nothing else is installed — no virtualenv, no `pip`, no
-`sudo`. The launcher points at this checkout, so keep the folder where it is.
+`%LOCALAPPDATA%\Programs\cc-deny` on Windows, and reports if that directory is
+not on your `PATH`. No virtualenv, no `pip`, no `sudo`. The launcher points at
+the checkout, so keep the folder where it is.
 
 | Flag | Effect |
 | --- | --- |
@@ -69,22 +70,19 @@ cc-deny '*.key'             # quoted, so the pattern itself becomes the rule
 
 Paths can be absolute, relative to where you are, or a bare filename. A quoted
 glob is resolved against the current directory, so `'*.key'` run in
-`~/myproject` blocks `~/myproject/*.key` — that is how you block by extension.
+`~/myproject` writes rules for `~/myproject/*.key`.
 
 | Option | Effect |
 | --- | --- |
-| `-l`, `--list` | list the current deny rules |
+| `-l`, `--list` | list the current deny rules and whether the hook is installed |
 | `-r`, `--remove` | lift the rules for the given paths |
 | `-n`, `--dry-run` | print what would change, write nothing — works with every flag below |
 | `--project` | use `./.claude/settings.json` instead of `~/.claude/settings.json` |
 | `--managed` | use the machine-wide managed policy file — see [Scope](#scope) |
 | `--settings FILE` | use a specific settings file |
 | `--tools LIST` | comma-separated tools to deny — see [Tools](#tools) |
-| `--strict` | the Bash hook also refuses commands it cannot read — see [Bash](#bash) |
-| `--no-hook` | write the path rules only, leaving `Bash` unchecked |
-| `--install-hook` | install the Bash hook without adding a path rule |
-| `--uninstall-hook` | remove the Bash hook, keeping every path rule |
-| `--changes` | print the log of settings changes — see [Changes](#changes-and-reverting) |
+| `--strict` | the Bash hook also refuses commands it cannot read — see [The Bash hook](#the-bash-hook) |
+| `--changes` | print the log of settings changes — see [Changes and reverting](#changes-and-reverting) |
 | `--revert` | undo every logged settings change, keep the command |
 | `--uninstall` | remove the command, leave the settings alone |
 | `--uninstall-all` | `--revert` and `--uninstall` together |
@@ -93,17 +91,61 @@ glob is resolved against the current directory, so `'*.key'` run in
 
 ### Tools
 
-| Tool | What denying it blocks |
-| --- | --- |
-| `Read` | reading a file |
-| `Edit` | changing a file |
+`--tools` takes `Read`, `Edit` and `Bash`, comma-separated. All three are
+denied by default.
 
-Both by default.
+| Tool | What denying it does |
+| --- | --- |
+| `Read` | writes a `Read(path)` rule — Claude Code cannot read the path |
+| `Edit` | writes an `Edit(path)` rule — Claude Code cannot change the path |
+| `Bash` | installs the hook that checks Bash commands against the rules |
 
 ```bash
-cc-deny --tools Read ~/archive   # unreadable
-cc-deny --tools Edit ~/vendor    # readable, but unchangeable
+cc-deny --tools Read ~/archive      # unreadable
+cc-deny --tools Edit ~/vendor       # readable, not changeable
+cc-deny --tools Read,Edit ~/secrets # rules only, Bash left unchecked
 ```
+
+`Read` and `Edit` are the only tools Claude Code matches against a file path.
+It accepts a path-scoped rule for `Write`, `MultiEdit`, `NotebookEdit`, `Glob`
+and `Grep` and then never matches one, so cc-deny does not write them;
+`--list` flags any left in a settings file by an older version.
+
+`--remove` with an explicit `--tools` removes only those tools' rules. Without
+one it removes every rule for the given paths, and takes the hook with it when
+no path rule is left anywhere in the file.
+
+
+### Denying Bash alone
+
+`Bash` beside a file tool needs no rule of its own — the hook enforces the
+`Read` and `Edit` rules, so there is nothing more to write. `Bash` on its own
+is the case that does:
+
+```bash
+cc-deny --tools Bash ~/build    # no shell command may touch it
+cc-deny --tools Bash            # no PATH: arm the hook over existing rules
+cc-deny --remove --tools Bash   # remove the hook, keep every rule
+```
+
+`--tools Bash PATH` writes `Bash(path)` rules and installs the hook. The path
+is then closed to every Bash command, reading and writing alike, while
+Claude's own `Read` and `Edit` tools still work on it. Use it where the concern
+is a shell command wandering in — an `rm -rf`, a `tar` sweep, a `grep -r` — and
+you still want Claude reading the files.
+
+Claude Code accepts `Bash(~/build)` and never matches it, because its own
+`Bash` rules are command patterns such as `Bash(rm:*)`. The rule has effect
+only through the hook, so `--list` labels it, and removing the hook leaves it
+inert:
+
+```
+Bash(~/build)      <- Bash only, enforced by the hook
+Bash(~/build/**)   <- Bash only, enforced by the hook
+```
+
+A `Bash` rule whose argument is a command pattern rather than a path is not
+cc-deny's and is left alone.
 
 
 ### Scope
@@ -123,7 +165,7 @@ Code loads apply together — they do not override one another.
 `--managed` writes the enterprise policy file. It needs the rights to write
 it, binds every user on the machine, and cannot be lifted by a user-level
 allow. Pointing `--settings` at one of these paths errors out and tells you to
-pass `--managed`, so it is not somewhere you land by accident:
+pass `--managed`:
 
 | Platform | File |
 | --- | --- |
@@ -136,11 +178,12 @@ pass `--managed`, so it is not somewhere you land by accident:
 ## How it works
 
 Claude Code reads a `permissions.deny` array from its settings files. A rule
-there is `Tool(path-pattern)`, and a deny rule beats every allow rule and
-permission mode — including `--dangerously-skip-permissions`.
+there is `Tool(path-pattern)`, and a deny rule takes precedence over every
+allow rule and permission mode, including `--dangerously-skip-permissions`.
 
-`cc-deny <path>` resolves the path and appends one rule per tool — for the
-path itself, and for everything under it when the path can have contents:
+`cc-deny <path>` resolves the path and appends one rule per tool — for the path
+itself, and for everything under it when the path can have contents — plus the
+hook entry for `Bash`:
 
 ```json
 {
@@ -151,12 +194,17 @@ path itself, and for everything under it when the path can have contents:
       "Edit(~/secrets)",
       "Edit(~/secrets/**)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "cc-deny --hook", "timeout": 10 }]
+      }
+    ]
   }
 }
 ```
-
-It also adds the `Bash` hook described below to the same file: a `PreToolUse`
-entry matching `Bash` that runs `cc-deny --hook`.
 
 Paths under your home directory are written as `~/…`, anything else as
 `//absolute/path`. A folder gets two rules per tool; a file that already exists
@@ -170,48 +218,42 @@ Code on Windows matches that exact spelling is unconfirmed — check with
 
 ---
 
-## Bash
+## The Bash hook
 
 A `deny` rule governs the file tools. `Bash` is matched on the command string
-instead, so no path rule can stop `cat ~/secrets/key`. cc-deny closes that with
-a `PreToolUse` hook, installed with the rules it writes and removed when the
-last one goes.
+instead, so no path rule affects `cat ~/secrets/key`. The hook covers that
+case: it is installed by default and left out by omitting `Bash` from
+`--tools`. One hook serves every rule in the file — it is not per-path, so
+installing it from one invocation enforces the rules written by every other.
 
-```bash
-cc-deny ~/secrets            # rules and hook together, nothing else to do
-cc-deny --install-hook       # the hook alone, for rules you already have
-cc-deny --no-hook ~/secrets  # rules only, Bash left unchecked
-cc-deny --list               # says whether the hook is on
-```
+Claude Code passes every Bash command to `cc-deny --hook` first. The hook
+resolves the path-shaped parts of the command — relative, `..`, after a `cd`,
+globs, redirections, inside a quoted script, the parent directory a `grep -r`
+walks into — and refuses the command when one of them is covered by a rule. A
+read is matched against the `Read` rules and a write against the `Edit` rules,
+so `--tools Edit ~/vendor` leaves `cat ~/vendor/x` working. A `Bash` rule
+covers both. A program cc-deny does not know to be read-only counts as both.
 
-**A new hook arms when a session starts.** `deny` rules reach a running
-session the moment they are written, but Claude Code snapshots its hooks at
-startup, so run `/hooks` or restart an open session — and `/hooks` is also
-where you confirm it is registered.
+It also refuses a command that rewrites the settings file holding the rules or
+the change log, and one that runs `cc-deny --remove`, `--revert`, `--uninstall`
+or `--uninstall-all`. Adding rules from Bash is still allowed.
 
-Claude Code hands every Bash command to the hook first. The hook resolves the
-path-shaped parts of the command — relative, `..`, after a `cd`, globs,
-redirections, inside a quoted script, the parent directory a `grep -r` walks
-into — and refuses the command if one of them is denied. It also refuses a
-command that rewrites the settings file holding the rules, or the change log,
-or runs `cc-deny --remove`, `--revert`, `--uninstall` or `--uninstall-hook`:
-a session does not get to lift its own restrictions. Adding them is still
-allowed.
+Hooks are read when a session starts, so a newly installed hook arms at the
+next start: run `/hooks` or restart an open session. `/hooks` is also where you
+confirm it is registered. `deny` rules, by contrast, reach a running session as
+soon as they are written.
 
-A read is matched against the `Read` rules and a write against the `Edit`
-rules, so `--tools Edit ~/vendor` still leaves `cat ~/vendor/x` working. A
-program cc-deny does not know to be read-only counts as both.
+The hook fails closed. A settings file it cannot parse, a command it cannot
+parse, or an error inside the hook refuses the command.
 
-**It fails closed.** A settings file it cannot parse, a command it cannot
-parse, a bug in the hook — anything that stops it deciding refuses the command.
-
-`--strict` additionally refuses a command whose paths cannot be read at all:
-`eval`, a command substitution, a base64-decoded string. Without it those run,
-with every path the hook can read in them still checked.
+`--strict` also refuses a command whose paths cannot be read at all: `eval`, a
+command substitution, a base64-decoded string. Without it those commands run,
+with every path the hook can read in them still checked. `--strict` changes the
+hook's command line, so it requires `Bash` in `--tools`.
 
 The hook reads a command, it does not run one, so a path that only appears
-while the command runs is invisible to it. Truly sensitive material is still
-better kept outside any directory a Claude session is ever pointed at.
+while the command runs is invisible to it. Material that must not be read is
+better kept outside any directory a Claude session is pointed at.
 
 ---
 
@@ -249,31 +291,28 @@ cc-deny --uninstall-all  # revert the settings too
 
 `--uninstall` removes the launcher this checkout installed and its `.venv`. A
 `cc-deny` that pip, pipx or somebody else installed is reported and left
-alone, and the checkout is yours to delete. Reach for `--uninstall-all` if you
-want the settings reverted as well — after `--uninstall` there is nothing left
-to revert them with.
+alone, and the checkout is yours to delete. Use `--uninstall-all` to revert the
+settings as well — after `--uninstall` there is nothing left to revert them
+with.
 
-`scripts/uninstall.sh` and `.ps1` still remove the launcher on their own.
+`scripts/uninstall.sh` and `.ps1` remove the launcher on their own.
 
 ---
 
-## Notes
+## Behavior
 
-- **No restart needed for a rule.** Claude Code watches its settings files,
-  and `deny` rules apply as soon as they are written — including to a session
-  already running. Check with `/permissions`. The hook is the exception: it is
-  read at startup, so an open session needs `/hooks` or a restart.
-- **A failed write changes nothing** — no permission, a read-only filesystem,
-  an unwritable path: cc-deny reports it and exits.
-- **Invalid JSON is refused.** Claude Code silently ignores a settings file it
-  cannot parse, so writing a rule into a broken one would give you a false
-  sense of safety.
-- **A `.bak` copy** of the settings file is kept next to it on every write.
-- **Rules are never duplicated**, and your other settings keys are preserved.
-- **Rules for tools cc-deny does not manage** — `Bash(rm:*)` and the like —
-  are left alone.
-- **It refuses your home directory and the filesystem root**, on any platform.
-- **Symlinks are resolved**, so blocking a link blocks its target.
+- Claude Code watches its settings files, so `deny` rules apply as soon as they
+  are written, including to a running session. Check with `/permissions`. The
+  hook is the exception — see [The Bash hook](#the-bash-hook).
+- A failed write changes nothing: no permission, a read-only filesystem or an
+  unwritable path is reported, and cc-deny exits.
+- A settings file that is not valid JSON is refused. Claude Code silently
+  ignores one it cannot parse, so a rule written into it would have no effect.
+- A `.bak` copy of the settings file is kept next to it on every write.
+- Rules are never duplicated, and other settings keys are preserved.
+- Rules for tools cc-deny does not manage are left alone.
+- The home directory and the filesystem root are refused, on any platform.
+- Symlinks are resolved, so a rule for a link covers its target.
 
 ---
 

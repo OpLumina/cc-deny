@@ -31,6 +31,13 @@ from cc_deny.cli import HOME, managed_path
 READ_RULES = {"Read", "Glob", "Grep"}
 WRITE_RULES = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
+# A path-shaped Bash rule -- `Bash(~/build)`, which cc-deny writes for
+# `--tools Bash PATH`. Claude Code accepts it and never matches it, because
+# its own Bash rules are command patterns; this hook is what gives it effect.
+# It denies the path to Bash alone, reads and writes both, and leaves the file
+# tools free, which is the whole point of asking for it.
+BASH_RULES = {"Bash"}
+
 # Commands that only ever read their arguments. Anything not here is treated
 # as both reading and writing them -- an unknown program gets no benefit of
 # the doubt. The special cases below cover the ones that write when asked.
@@ -59,7 +66,7 @@ WRAPPERS = {
 # session cannot lift its own restrictions, and nothing in a path rule stops
 # `cc-deny --uninstall-all`, which would lift every one of them at once.
 # Adding rules is still allowed -- it is only the undoing that is not.
-DISARM = {"-r", "--remove", "--no-hook", "--uninstall", "--uninstall-all", "--uninstall-hook"}
+DISARM = {"-r", "--remove", "--uninstall", "--uninstall-all"}
 SELF = re.compile(r"cc[-_]deny")
 
 # Programs that run another program named in their arguments. Only for these
@@ -159,7 +166,7 @@ def settings_files(cwd):
 
 
 def load_rules(files):
-    """`({pattern: {"Read", "Edit"}}, [files that held rules])`.
+    """`({pattern: {"Read", "Edit", "Bash"}}, [files that held rules])`.
 
     A settings file that cannot be read or parsed raises rather than being
     skipped: its rules might be the ones covering this command.
@@ -192,6 +199,8 @@ def load_rules(files):
                 rules.setdefault(normalize(pattern), set()).add("Read")
             elif tool in WRITE_RULES:
                 rules.setdefault(normalize(pattern), set()).add("Edit")
+            elif tool in BASH_RULES:
+                rules.setdefault(normalize(pattern), set()).add("Bash")
             else:
                 continue
             held = True
@@ -410,8 +419,18 @@ def cd_targets(command, base):
     return out
 
 
+def denies_read(tools):
+    """True if this marker set refuses reading the path from Bash."""
+    return bool(tools & {"Read", "Bash"})
+
+
+def denies_write(tools):
+    """True if this marker set refuses writing the path from Bash."""
+    return bool(tools & {"Edit", "Bash"})
+
+
 def tools_for(path, rules):
-    """Which of Read and Edit `path` is denied for, across every rule."""
+    """Which rules deny `path`, across every pattern: Read, Edit and Bash."""
     tools = set()
     for pattern, denied in rules.items():
         if matches(path, pattern):
@@ -464,9 +483,14 @@ def check(command, cwd=None, strict=False, files=None):
                 "session. Edit it yourself, or use cc-deny."
             )
         shown = tilde(path) or path
+        scope = (
+            "Only Bash is denied on it; the file tools are not."
+            if tools == {"Bash"}
+            else "The file tools are blocked on it and so is Bash."
+        )
         return (
             f"cc-deny: {shown} is denied for {' and '.join(sorted(tools))} "
-            f"({detail}). The file tools are blocked on it and so is Bash. "
+            f"({detail}). {scope} "
             "Run `cc-deny --list` to see the rule, `cc-deny --remove PATH` to "
             "lift it. Do not work around this."
         )
@@ -512,14 +536,17 @@ def check(command, cwd=None, strict=False, files=None):
                     for path in absolute(piece, b):
                         checked.add(path)
                         tools = tools_for(path, rules)
-                        if reads and "Read" in tools:
+                        if reads and denies_read(tools):
                             return refuse(path, tools, f"read via `{token}`")
-                        if writes and "Edit" in tools:
+                        if writes and denies_write(tools):
                             return refuse(path, tools, f"written via `{token}`")
                         if not walks:
                             continue
                         inside, tools = rules_under(path, rules)
-                        if inside and ((reads and "Read" in tools) or (writes and "Edit" in tools)):
+                        if inside and (
+                            (reads and denies_read(tools))
+                            or (writes and denies_write(tools))
+                        ):
                             return refuse(
                                 inside, tools, f"inside `{token}`, which `{segment[0]}` walks into"
                             )
@@ -593,7 +620,7 @@ def _failure(detail):
     reason = (
         f"cc-deny: the deny hook could not check this command ({detail}), so it "
         "was refused. cc-deny fails closed. Fix the cause, or remove the hook "
-        "with `cc-deny --uninstall-hook` if you accept Bash going unchecked."
+        "with `cc-deny --remove --tools Bash` if you accept Bash going unchecked."
     )
     return 2, {
         "hookSpecificOutput": {
