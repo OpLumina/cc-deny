@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -10,7 +11,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from cc_deny import cli  # noqa: E402
+from cc_deny import cli, manifest  # noqa: E402
+
+def setUpModule():
+    """Never touch the real change log: every test gets its own state dir."""
+    global _STATE
+    _STATE = tempfile.TemporaryDirectory()
+    os.environ["CC_DENY_STATE"] = _STATE.name
+
+
+def tearDownModule():
+    _STATE.cleanup()
+    os.environ.pop("CC_DENY_STATE", None)
 
 
 class PatternTests(unittest.TestCase):
@@ -141,7 +153,8 @@ class SettingsFileTests(unittest.TestCase):
         self.run_cli("/tmp/blocked", "--tools", "Read")
         self.assertEqual(self.deny(), ["Read(//tmp/blocked)", "Read(//tmp/blocked/**)"])
         self.run_cli("--remove", "/tmp/blocked")
-        self.assertEqual(json.loads(self.settings.read_text())["permissions"], {})
+        # Nothing of ours left behind, not even an empty permissions object.
+        self.assertNotIn("permissions", json.loads(self.settings.read_text()))
 
     def test_adding_twice_does_not_duplicate(self):
         self.run_cli("/tmp/blocked", "--tools", "Read")
@@ -245,6 +258,154 @@ class SettingsFileTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             self.run_cli()
         self.assertEqual(caught.exception.code, 2)
+
+
+class ManifestTests(unittest.TestCase):
+    """The change log, and undoing settings from it."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.state = tempfile.TemporaryDirectory()
+        os.environ["CC_DENY_STATE"] = self.state.name
+        self.a = Path(self.dir.name) / "a.json"
+        self.b = Path(self.dir.name) / "b.json"
+
+    def tearDown(self):
+        os.environ["CC_DENY_STATE"] = _STATE.name
+        self.state.cleanup()
+        self.dir.cleanup()
+
+    def run_cli(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(list(argv))
+        return out.getvalue()
+
+    def test_a_write_is_recorded(self):
+        self.run_cli("--settings", str(self.a), "/tmp/blocked")
+        entries, skipped = manifest.entries()
+        self.assertEqual(skipped, 0)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["settings"], self.a.resolve().as_posix())
+        self.assertIn("Read(//tmp/blocked)", entries[0]["added"])
+        self.assertIn("--hook", entries[0]["hook_added"])
+
+    def test_the_footprint_spans_every_file_written(self):
+        self.run_cli("--settings", str(self.a), "/tmp/one")
+        self.run_cli("--settings", str(self.b), "/tmp/two")
+        self.assertEqual(len(manifest.footprint()), 2)
+
+    def test_a_rule_removed_again_is_no_longer_ours_to_undo(self):
+        self.run_cli("--settings", str(self.a), "/tmp/one")
+        self.run_cli("--settings", str(self.a), "--remove", "/tmp/one")
+        self.assertEqual(manifest.footprint(), {})
+
+    def test_revert_clears_every_file_but_keeps_what_we_did_not_write(self):
+        self.b.write_text(json.dumps({"permissions": {"deny": ["Bash(rm:*)"]}, "model": "opus"}))
+        self.run_cli("--settings", str(self.a), "/tmp/one")
+        self.run_cli("--settings", str(self.b), "/tmp/two")
+        self.run_cli("--revert")
+        self.assertNotIn("permissions", json.loads(self.a.read_text()))
+        after = json.loads(self.b.read_text())
+        self.assertEqual(after["permissions"]["deny"], ["Bash(rm:*)"])
+        self.assertEqual(after["model"], "opus")
+        self.assertNotIn("hooks", after)
+
+    def test_revert_is_recorded_so_it_does_not_run_twice(self):
+        self.run_cli("--settings", str(self.a), "/tmp/one")
+        self.run_cli("--revert")
+        self.assertEqual(manifest.footprint(), {})
+        self.assertIn("no recorded settings changes", self.run_cli("--revert"))
+
+    def test_revert_dry_run_writes_nothing(self):
+        self.run_cli("--settings", str(self.a), "/tmp/one")
+        before = self.a.read_text()
+        self.run_cli("--revert", "--dry-run")
+        self.assertEqual(self.a.read_text(), before)
+        self.assertEqual(len(manifest.footprint()), 1)
+
+    def test_a_file_deleted_behind_our_back_is_reported_not_fatal(self):
+        self.run_cli("--settings", str(self.a), "/tmp/one")
+        self.a.unlink()
+        self.assertIn("gone already", self.run_cli("--revert"))
+
+    def test_an_unparsable_file_is_skipped_not_fatal(self):
+        self.run_cli("--settings", str(self.a), "/tmp/one")
+        self.run_cli("--settings", str(self.b), "/tmp/two")
+        self.a.write_text("{ broken")
+        out = self.run_cli("--revert")
+        self.assertIn("skipped: cannot read it", out)
+        self.assertNotIn("permissions", json.loads(self.b.read_text()))
+
+    def test_a_corrupt_log_line_is_counted_not_fatal(self):
+        self.run_cli("--settings", str(self.a), "/tmp/one")
+        with manifest.path().open("a") as fh:
+            fh.write("not json\n")
+        entries, skipped = manifest.entries()
+        self.assertEqual((len(entries), skipped), (1, 1))
+
+    def test_changes_prints_the_log(self):
+        self.run_cli("--settings", str(self.a), "/tmp/blocked")
+        out = self.run_cli("--changes")
+        self.assertIn("+ Read(//tmp/blocked)", out)
+        self.assertIn(str(manifest.path()), out)
+
+    def test_changes_on_an_empty_log(self):
+        self.assertIn("no changes recorded", self.run_cli("--changes"))
+
+    def test_revert_refuses_to_be_pointed_at_one_file(self):
+        for argv in (["--revert", "--settings", str(self.a)], ["--revert", "/tmp/x"]):
+            with self.assertRaises(SystemExit) as caught:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.run_cli(*argv)
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_uninstall_dry_run_removes_nothing(self):
+        out = self.run_cli("--uninstall", "--dry-run")
+        self.assertIn("nothing was removed", out)
+
+    def test_uninstall_says_the_rules_are_staying(self):
+        self.run_cli("--settings", str(self.a), "/tmp/blocked")
+        out = self.run_cli("--uninstall", "--dry-run")
+        self.assertIn("Nothing is unblocked by this", out)
+        self.assertIn("--uninstall-all", out)
+
+
+class LauncherTests(unittest.TestCase):
+    def test_only_a_launcher_from_this_checkout_is_ours(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            mine = root / "cc-deny"
+            mine.write_text(f"#!/bin/sh\n# cc-deny-checkout: {root}\n")
+            theirs = root / "other"
+            theirs.write_text("#!/bin/sh\n# someone else's\n")
+            self.assertTrue(cli.owns_launcher(mine, root))
+            self.assertFalse(cli.owns_launcher(theirs, root))
+
+    def test_a_symlink_into_the_checkout_is_ours(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / ".venv").mkdir()
+            target = root / ".venv" / "cc-deny"
+            target.touch()
+            link = root / "link"
+            link.symlink_to(target)
+            self.assertTrue(cli.owns_launcher(link, root))
+            self.assertFalse(cli.owns_launcher(link, Path("/somewhere/else")))
+
+    def test_a_path_listed_twice_yields_one_launcher(self):
+        with tempfile.TemporaryDirectory() as d:
+            launcher = Path(d) / "cc-deny"
+            launcher.write_text("#!/bin/sh\n")
+            old = os.environ.get("PATH", "")
+            os.environ["PATH"] = os.pathsep.join([d, d])
+            try:
+                found = cli.launchers()
+            finally:
+                os.environ["PATH"] = old
+            self.assertEqual(len(found), 1)
+
+    def test_a_missing_launcher_is_not_ours(self):
+        self.assertFalse(cli.owns_launcher(Path("/nonexistent/cc-deny"), Path("/x")))
 
 
 if __name__ == "__main__":
